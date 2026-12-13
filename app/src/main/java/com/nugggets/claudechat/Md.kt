@@ -77,7 +77,7 @@ object Md {
     private val quoteRe = Regex("""^>\s?(.*)$""")
     private val headRe = Regex("""^(#{1,6})\s+(.*)$""")
     private val bulletRe = Regex("""^(\s*)[-*+]\s+(.*)$""")
-    private val ruleRe = Regex("""^\s*([-*_])\s*\1\s*\1[\s\1]*$""")
+    private val ruleRe = Regex("""^\s*(?:-\s*){3,}$|^\s*(?:\*\s*){3,}$|^\s*(?:_\s*){3,}$""")
     private val fileLikeRe = Regex("""^([a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,10}$""")
     private const val FLAG = Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
 

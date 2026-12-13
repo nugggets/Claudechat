@@ -50,6 +50,42 @@ object Diag {
         log("ERROR in $where: ${t.javaClass.simpleName}: ${t.message}")
     }
 
+    @Volatile private var handlerInstalled = false
+
+    fun installCrashHandler(c: Context) {
+        if (handlerInstalled) return
+        handlerInstalled = true
+        val app = c.applicationContext
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, ex ->
+            try {
+                saveCrash(app, "Uncaught[${thread.name}]", ex)
+            } catch (_: Throwable) {
+            }
+            prev?.uncaughtException(thread, ex)
+        }
+    }
+
+    fun saveCrash(c: Context, where: String, t: Throwable) {
+        try {
+            val sw = StringWriter()
+            t.printStackTrace(PrintWriter(sw))
+            val text = "[${ts()}] $where\n${sw.toString().take(4000)}"
+            File(c.applicationContext.filesDir, "last_crash.txt").writeText(text, Charsets.UTF_8)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun consumeLastCrash(c: Context): String {
+        return try {
+            val f = File(c.applicationContext.filesDir, "last_crash.txt")
+            if (!f.exists()) ""
+            else f.readText(Charsets.UTF_8).also { f.delete() }
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     @Synchronized
     fun clear() {
         events.clear()

@@ -96,11 +96,66 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        renderer = MessageRenderer(this, this)
-        if (savedInstanceState == null) handleIntent(intent)
-        Pal.load(this)
-        loadCurrent()
-        buildUi()
+        Diag.installCrashHandler(this)
+        try {
+            renderer = MessageRenderer(this, this)
+            if (savedInstanceState == null) handleIntent(intent)
+            Pal.load(this)
+            loadCurrent()
+            val prevCrash = Diag.consumeLastCrash(this)
+            if (prevCrash.isNotEmpty()) {
+                Diag.lastError = prevCrash
+                Diag.log("Зафиксирован прошлый сбой (доступен в 🐞)")
+            }
+            buildUi()
+        } catch (t: Throwable) {
+            Diag.saveCrash(this, "MainActivity.onCreate", t)
+            showCrashRecovery(t)
+        }
+    }
+
+    private fun showCrashRecovery(t: Throwable) {
+        val sw = java.io.StringWriter()
+        t.printStackTrace(java.io.PrintWriter(sw))
+        val trace = sw.toString()
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(0xFF1F1E1C.toInt())
+        root.setPadding(dp(16), dp(16) + dp(Store.topPad(this)), dp(16), dp(16))
+
+        root.addView(label("Сбой при запуске Claude Chat", 18f, 0xFFFF8A80.toInt(), true))
+        val hint = label("Скопируйте текст ниже и отправьте для исправления, либо откройте новый чат:", 13f, 0xFFA6A298.toInt(), false)
+        hint.setPadding(0, dp(6), 0, dp(10))
+        root.addView(hint)
+
+        val btnRow = LinearLayout(this)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        val copyBtn = label("Скопировать ошибку", 14f, 0xFFFFFFFF.toInt(), true)
+        copyBtn.gravity = Gravity.CENTER
+        copyBtn.setPadding(dp(12), dp(10), dp(12), dp(10))
+        copyBtn.background = rounded(0xFFD97757.toInt(), dp(10).toFloat())
+        copyBtn.setOnClickListener { ExportHelper.copy(this, trace) }
+        btnRow.addView(copyBtn, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) })
+
+        val resetBtn = label("Новый чат", 14f, 0xFFF3F1EA.toInt(), true)
+        resetBtn.gravity = Gravity.CENTER
+        resetBtn.setPadding(dp(12), dp(10), dp(12), dp(10))
+        resetBtn.background = rounded(0xFF393733.toInt(), dp(10).toFloat())
+        resetBtn.setOnClickListener {
+            Store.setCur(this, "")
+            recreate()
+        }
+        btnRow.addView(resetBtn, LinearLayout.LayoutParams(0, WRAP, 1f))
+        root.addView(btnRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val sv = ScrollView(this)
+        val tv = label(trace, 11f, 0xFFF3F1EA.toInt(), false)
+        tv.typeface = android.graphics.Typeface.MONOSPACE
+        tv.setTextIsSelectable(true)
+        tv.setPadding(0, dp(12), 0, dp(12))
+        sv.addView(tv)
+        root.addView(sv, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        setContentView(root)
     }
 
     override fun onNewIntent(intent: Intent?) {
@@ -110,6 +165,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
 
     override fun onResume() {
         super.onResume()
+        if (!::renderer.isInitialized) return
         val newTheme = Store.themeId(this)
         val newSize = Store.textSize(this)
         val newPad = Store.topPad(this)
@@ -292,7 +348,6 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         uiTextSize = Store.textSize(this)
         uiTopPad = Store.topPad(this)
         lastSendState = -1
-        styleWindow()
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -526,6 +581,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         root.addView(composerCard, compLp)
 
         setContentView(root)
+        styleWindow()
         built = true
         input.setText(draft)
         updateTitle()

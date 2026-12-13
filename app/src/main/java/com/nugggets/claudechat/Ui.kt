@@ -197,9 +197,11 @@ fun roundedAsym(
     return g
 }
 
-/** Добавляет нативный ripple-эффект нажатия поверх любого фона. */
-fun withRipple(content: Drawable? = null, rippleColor: Int = Pal.ripple): Drawable =
-    RippleDrawable(ColorStateList.valueOf(rippleColor), content, content)
+/** Добавляет нативный ripple-эффект нажатия поверх любого фона с отдельной маской. */
+fun withRipple(content: Drawable? = null, rippleColor: Int = Pal.ripple): Drawable {
+    val mask = content?.constantState?.newDrawable()?.mutate() ?: ColorDrawable(0xFFFFFFFF.toInt())
+    return RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask)
+}
 
 /** Закрывает Activity с плавной анимацией возврата. */
 fun Activity.finishSmooth() {
@@ -229,20 +231,24 @@ fun Context.showSearchablePicker(
 
 @Suppress("DEPRECATION")
 fun Activity.styleWindow() {
-    window.setBackgroundDrawable(ColorDrawable(Pal.bg))
-    window.statusBarColor = Pal.bg
-    window.navigationBarColor = Pal.bg
-    if (Build.VERSION.SDK_INT >= 30) {
-        val ctrl = window.insetsController
-        if (ctrl != null) {
-            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            ctrl.setSystemBarsAppearance(if (Pal.dark) 0 else mask, mask)
+    try {
+        window.setBackgroundDrawable(ColorDrawable(Pal.bg))
+        window.statusBarColor = Pal.bg
+        window.navigationBarColor = Pal.bg
+        if (Build.VERSION.SDK_INT >= 30) {
+            val ctrl = window.insetsController
+            if (ctrl != null) {
+                val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                ctrl.setSystemBarsAppearance(if (Pal.dark) 0 else mask, mask)
+            }
+        } else {
+            val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val f = window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = if (Pal.dark) (f and light.inv()) else (f or light)
         }
-    } else {
-        val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
-        val f = window.decorView.systemUiVisibility
-        window.decorView.systemUiVisibility = if (Pal.dark) (f and light.inv()) else (f or light)
+    } catch (e: Exception) {
+        Diag.logErr("styleWindow", e)
     }
 }
 
