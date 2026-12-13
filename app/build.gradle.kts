@@ -11,8 +11,8 @@ android {
         applicationId = "com.nugggets.claudechat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 37
-        versionName = "4.6"
+        versionCode = 45
+        versionName = "5.4"
     }
 
     signingConfigs {

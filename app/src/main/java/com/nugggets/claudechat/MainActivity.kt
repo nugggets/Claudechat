@@ -73,6 +73,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     private lateinit var composerCard: LinearLayout
     private lateinit var input: EditText
     private lateinit var sendBtn: ImageView
+    private lateinit var modePill: TextView
     private lateinit var devTogglePill: TextView
     private lateinit var draftTokView: TextView
     private lateinit var modelPillText: TextView
@@ -80,6 +81,8 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     private lateinit var bgBannerWrap: LinearLayout
     private lateinit var bgBannerText: TextView
     private lateinit var titleView: TextView
+    private lateinit var diagBtn: ImageView
+    private lateinit var diagDot: View
     private lateinit var pendScroll: HorizontalScrollView
     private lateinit var pendBox: LinearLayout
     private var lastSendState = -1
@@ -96,7 +99,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Diag.installCrashHandler(this)
+        Diag.init(this)
         try {
             renderer = MessageRenderer(this, this)
             if (savedInstanceState == null) handleIntent(intent)
@@ -165,6 +168,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
 
     override fun onResume() {
         super.onResume()
+        UiWatchdog.onForeground()
         if (!::renderer.isInitialized) return
         val newTheme = Store.themeId(this)
         val newSize = Store.textSize(this)
@@ -182,6 +186,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
             updateInfo()
             updateSendBtn()
             updateBgBanner()
+            updateDiagBadge()
             renderPending()
             val sig = chatSignature()
             if (prevId != chat.id || renderedChatId != chat.id || renderedSignature != sig) {
@@ -195,6 +200,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     }
 
     override fun onPause() {
+        UiWatchdog.onBackground()
         ChatEngine.removeListener(this)
         handler.removeCallbacks(ticker)
         super.onPause()
@@ -257,6 +263,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         if (!built) return
         updateSendBtn()
         updateBgBanner()
+        updateDiagBadge()
         syncTicker()
     }
 
@@ -278,6 +285,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         val loaded = if (id.isNotEmpty()) Store.load(this, id) else null
         chat = loaded ?: Store.newChat()
         note = ChatEngine.peekNote(chat.id)
+        Diag.activeChatHint = "${chat.id} («${chat.title.take(30)}», msgs=${chat.msgs.size})"
     }
 
     // ---------- входящие данные и переходы из уведомления ----------
@@ -368,7 +376,15 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         titleView.setOnClickListener { renameChat() }
         bar.addView(titleView, LinearLayout.LayoutParams(0, WRAP, 1f))
         bar.addView(barIcon(IconId.PLUS) { newChat() }, iconLp())
-        bar.addView(barIcon(IconId.BUG, Pal.sub) { onShowDiag() }, iconLp())
+        val diagWrap = FrameLayout(this)
+        diagBtn = barIcon(IconId.BUG, Pal.sub) { onShowDiag() }
+        diagWrap.addView(diagBtn, FrameLayout.LayoutParams(MATCH, MATCH))
+        diagDot = View(this)
+        diagDot.visibility = View.GONE
+        val dotLp = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP or Gravity.END)
+        dotLp.setMargins(0, dp(8), dp(8), 0)
+        diagWrap.addView(diagDot, dotLp)
+        bar.addView(diagWrap, iconLp())
         bar.addView(barIcon(IconId.MORE) { chatMenu() }, iconLp())
         bar.addView(barIcon(IconId.SETTINGS) { onOpenSettings() }, iconLp())
         root.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -545,6 +561,14 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         toolsRow.addView(iconBtn(IconId.ATTACH, iconDp = 19, tint = Pal.sub, padH = 9, padV = 9) { attachMenu() }, toolLp())
         toolsRow.addView(iconBtn(IconId.MIC, iconDp = 19, tint = Pal.sub, padH = 9, padV = 9) { voice() }, toolLp())
 
+        modePill = label("✨ Авто", 11.5f, Pal.user, true)
+        modePill.setPadding(dp(9), dp(5), dp(9), dp(5))
+        Anim.bindPress(modePill, scaleDown = 0.94f)
+        modePill.setOnClickListener { showAiModeSheet() }
+        val modeLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        modeLp.leftMargin = dp(2)
+        toolsRow.addView(modePill, modeLp)
+
         devTogglePill = label("📦 Проект", 11.5f, Pal.sub, true)
         devTogglePill.setPadding(dp(9), dp(5), dp(9), dp(5))
         Anim.bindPress(devTogglePill, scaleDown = 0.94f)
@@ -590,6 +614,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         updateSendBtn()
         updateDraftCounter()
         updateBgBanner()
+        updateDiagBadge()
         renderPending()
         render(autoScroll = true)
     }
@@ -610,6 +635,93 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     }
 
     private fun fmt(n: Long): String = String.format(Locale.getDefault(), "%,d", n)
+
+    private fun updateModePill() {
+        if (!built) return
+        val mid = Store.presetMode(this)
+        modePill.text = AiTuner.modePillLabel(mid)
+        val smart = mid != Store.MODE_MANUAL
+        modePill.setTextColor(if (smart) Pal.user else Pal.sub)
+        modePill.background = withRipple(
+            if (smart) roundedStroke(Pal.accentSoft, Pal.user, dp(1), dp(12).toFloat())
+            else roundedStroke(Pal.bg, Pal.border, dp(1), dp(12).toFloat())
+        )
+    }
+
+    private fun showGlossaryPopup() {
+        val sv = ScrollView(this)
+        val tv = label(AiTuner.glossaryText(), 13f, Pal.text, false)
+        tv.setLineSpacing(0f, 1.24f)
+        tv.setPadding(dp(18), dp(12), dp(18), dp(14))
+        tv.setTextIsSelectable(true)
+        sv.addView(tv)
+        dlg()
+            .setTitle("❓ Словарь настроек ИИ")
+            .setView(sv)
+            .setPositiveButton("Понятно", null)
+            .show()
+    }
+
+    private fun showAiModeSheet() {
+        val cur = Store.presetMode(this)
+        val pr = Store.effectiveProfile(this, chat)
+        val traits = AiTuner.detectTraits(pr.url, pr.proto, chat.modelOverride.ifBlank { pr.model })
+
+        val items = mutableListOf<SheetItem>()
+        items.add(
+            SheetItem(
+                title = "Авто под задачу",
+                subtitle = "Сам подбирает параметры под каждое сообщение (код, анализ, текст)",
+                icon = IconId.SPARK,
+                badge = "реком.",
+                checked = cur == Store.MODE_AUTO
+            ) {
+                Store.setPresetMode(this, Store.MODE_AUTO)
+                updateModePill()
+                Diag.crumb("Main", "Выбран режим ИИ: Авто под задачу")
+                ExportHelper.toast(this, "✨ Включён автоподбор под каждое сообщение")
+            }
+        )
+        for (m in AiPresetMode.values()) {
+            items.add(
+                SheetItem(
+                    title = m.title,
+                    subtitle = m.shortDesc,
+                    icon = m.icon,
+                    checked = cur == m.id
+                ) {
+                    Store.setPresetMode(this, m.id)
+                    updateModePill()
+                    Diag.crumb("Main", "Выбран режим ИИ: ${m.title}")
+                    ExportHelper.toast(this, "✨ Режим: ${m.title} (нажмите на бейдж ответа для деталей)")
+                }
+            )
+        }
+        items.add(
+            SheetItem(
+                title = "Ручные настройки",
+                subtitle = "Использовать значения напрямую из экрана Настроек",
+                icon = IconId.SETTINGS,
+                checked = cur == Store.MODE_MANUAL
+            ) {
+                Store.setPresetMode(this, Store.MODE_MANUAL)
+                updateModePill()
+                Diag.crumb("Main", "Выбран режим ИИ: Ручной")
+                ExportHelper.toast(this, "⚙ Используются ручные настройки")
+            }
+        )
+
+        showActionSheet(
+            title = "Режим настроек ИИ",
+            subtitle = "Модель: ${traits.family}. Нажимайте на бейдж у ответа, чтобы узнать, почему выбраны параметры.",
+            items = items,
+            footerButtons = listOf(
+                SheetFooterBtn("🪄 Мастер", filled = true) { onOpenWizard() },
+                SheetFooterBtn("❓ Словарь") { showGlossaryPopup() },
+                SheetFooterBtn("⚙ Настройки") { onOpenSettings() }
+            )
+        )
+    }
 
     private fun updateDevPill() {
         if (!built) return
@@ -637,6 +749,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
             totalUsed > 0 -> "${Files.formatTokens(totalUsed)} всего"
             else -> "0 тк"
         }
+        updateModePill()
         updateDevPill()
     }
 
@@ -693,6 +806,26 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         }
     }
 
+    private fun updateDiagBadge() {
+        if (!built) return
+        when (Diag.healthState(this)) {
+            DiagHealth.ERR -> {
+                diagBtn.setImageDrawable(VectorIcon(IconId.BUG, Pal.err))
+                diagDot.background = rounded(Pal.err, dp(4).toFloat())
+                Anim.popShow(diagDot)
+            }
+            DiagHealth.WARN -> {
+                diagBtn.setImageDrawable(VectorIcon(IconId.BUG, Pal.user))
+                diagDot.background = rounded(Pal.user, dp(4).toFloat())
+                Anim.popShow(diagDot)
+            }
+            DiagHealth.OK -> {
+                diagBtn.setImageDrawable(VectorIcon(IconId.BUG, Pal.sub))
+                Anim.popHide(diagDot)
+            }
+        }
+    }
+
     private fun isNearBottom(): Boolean {
         val c = scroll.getChildAt(0) ?: return true
         return c.bottom - (scroll.height + scroll.scrollY) < dp(160)
@@ -723,8 +856,17 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     // ---------- MessageRenderer.Callbacks ----------
 
     override fun onOpenSettings() {
+        Diag.crumb("Main", "Открытие настроек")
         startActivity(Intent(this, SettingsActivity::class.java))
         Anim.openTransition(this)
+    }
+
+    override fun onOpenWizard() {
+        Diag.crumb("Main", "Запуск мастера настройки")
+        SetupWizard.show(this) {
+            updateInfo()
+            render(autoScroll = false)
+        }
     }
 
     override fun onRetry() = startGeneration()
@@ -766,7 +908,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     }
 
     override fun onShowDiag() {
-        ExportHelper.showDiagDialog(this, chat, pending, note)
+        DiagHolder.open(this, chat, pending, note)
     }
 
     override fun onEditMsg(idx: Int) {
@@ -1185,6 +1327,13 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
         val sheetTitle = if (hasMsgs) chat.title else "Меню чата"
         val items = mutableListOf(
             SheetItem(
+                title = "Режим настроек ИИ",
+                subtitle = "Авто под задачу, Код, Анализ, Тексты, Свободный",
+                icon = IconId.SPARK,
+                badge = AiTuner.modePillLabel(Store.presetMode(this)),
+                checked = Store.presetMode(this) != Store.MODE_MANUAL
+            ) { showAiModeSheet() },
+            SheetItem(
                 title = "Режим проекта (ZIP-сборщик)",
                 subtitle = "Автосборка файлов и команд Termux из ответов",
                 icon = IconId.LAYERS,
@@ -1268,12 +1417,14 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
     }
 
     private fun openHistory() {
+        Diag.crumb("Main", "Открытие истории чатов")
         if (!isSending) Store.saveAsync(this, chat)
         startActivity(Intent(this, HistoryActivity::class.java))
         Anim.openTransition(this)
     }
 
     private fun newChat() {
+        Diag.crumb("Main", "Создан новый чат")
         if (!isSending) Store.saveAsync(this, chat)
         chat = Store.newChat()
         Store.setCur(this, chat.id)
@@ -1321,6 +1472,7 @@ class MainActivity : Activity(), ChatEngine.Listener, MessageRenderer.Callbacks 
 
     private fun startGeneration() {
         if (isSending) return
+        Diag.crumb("Main", "Старт генерации (chat=${chat.id}, msgs=${chat.msgs.size})")
         askNotificationPermissionOnce()
         note = ""
         Store.setCur(this, chat.id)

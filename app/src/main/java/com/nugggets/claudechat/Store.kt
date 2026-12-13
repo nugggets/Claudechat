@@ -391,6 +391,27 @@ object Store {
     fun thinkBudget(c: Context): Int = p(c).getInt("think_budget", 8192).coerceIn(1024, 64000)
     fun setThinkBudget(c: Context, v: Int) { p(c).edit().putInt("think_budget", v.coerceIn(1024, 64000)).apply() }
 
+    const val MODE_AUTO = "auto"
+    const val MODE_MANUAL = "manual"
+
+    fun presetMode(c: Context): String {
+        val raw = p(c).getString("preset_mode", MODE_AUTO) ?: MODE_AUTO
+        return when {
+            raw.equals(MODE_AUTO, true) -> MODE_AUTO
+            raw.equals(MODE_MANUAL, true) -> MODE_MANUAL
+            else -> AiPresetMode.fromId(raw).id
+        }
+    }
+
+    fun setPresetMode(c: Context, id: String) {
+        val norm = when {
+            id.equals(MODE_AUTO, true) -> MODE_AUTO
+            id.equals(MODE_MANUAL, true) -> MODE_MANUAL
+            else -> AiPresetMode.fromId(id).id
+        }
+        p(c).edit().putString("preset_mode", norm).apply()
+    }
+
     fun profile(c: Context): String = p(c).getString("profile", "") ?: ""
     fun setProfile(c: Context, v: String) { p(c).edit().putString("profile", v).apply() }
 
@@ -517,6 +538,8 @@ object Store {
             if (m.outTok > 0) j.put("ot", m.outTok)
             if (m.elapsedMs > 0) j.put("ms", m.elapsedMs)
             if (m.stopReason.isNotEmpty()) j.put("sr", m.stopReason)
+            if (m.tuneBadge.isNotEmpty()) j.put("tb", m.tuneBadge)
+            if (m.tuneExplain.isNotEmpty()) j.put("te", m.tuneExplain)
             if (m.atts.isNotEmpty()) {
                 val aa = JSONArray()
                 for (t in m.atts) {
@@ -614,7 +637,9 @@ object Store {
                 inTok = m.optInt("it", 0),
                 outTok = m.optInt("ot", 0),
                 elapsedMs = m.optLong("ms", 0L),
-                stopReason = m.optString("sr", "")
+                stopReason = m.optString("sr", ""),
+                tuneBadge = m.optString("tb", ""),
+                tuneExplain = m.optString("te", "")
             )
             val aa = m.optJSONArray("a")
             if (aa != null) {

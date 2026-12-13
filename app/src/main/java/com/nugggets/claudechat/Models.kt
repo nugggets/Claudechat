@@ -79,7 +79,9 @@ class Msg(
     var inTok: Int = 0,
     var outTok: Int = 0,
     var elapsedMs: Long = 0L,
-    var stopReason: String = ""
+    var stopReason: String = "",
+    var tuneBadge: String = "",
+    var tuneExplain: String = ""
 ) {
     fun isNotEmpty(): Boolean = text.isNotEmpty() || thinking.isNotEmpty() || atts.isNotEmpty()
 

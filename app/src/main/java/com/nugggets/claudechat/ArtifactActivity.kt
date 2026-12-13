@@ -112,6 +112,7 @@ class ArtifactActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.crumb("Artifact", "Открыт предпросмотр: ${ArtHolder.title}")
         Pal.load(this)
         styleWindow()
 
@@ -202,6 +203,16 @@ class ArtifactActivity : Activity() {
 
         web = w
         loadArtifact()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UiWatchdog.onForeground()
+    }
+
+    override fun onPause() {
+        UiWatchdog.onBackground()
+        super.onPause()
     }
 
     @Suppress("DEPRECATION")

@@ -36,6 +36,10 @@ class SettingsActivity : Activity() {
     private lateinit var topHeader: LinearLayout
     private lateinit var col: LinearLayout
     private lateinit var activeProfile: ApiProfile
+    private var selectedMode: AiPresetMode = AiPresetMode.BALANCED
+    private var autoPerTaskOn: Boolean = true
+    private lateinit var swAutoPerTask: Switch
+    private lateinit var advisorHost: LinearLayout
 
     private lateinit var eName: EditText
     private lateinit var eUrl: EditText
@@ -74,15 +78,25 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.crumb("Settings", "Открыт экран настроек")
         Pal.load(this)
         styleWindow()
         activeProfile = Store.activeProfile(this)
+        val savedMode = Store.presetMode(this)
+        autoPerTaskOn = savedMode == Store.MODE_AUTO
+        selectedMode = AiPresetMode.fromId(savedMode)
         build(restoreScrollY = 0)
     }
 
     override fun onResume() {
         super.onResume()
+        UiWatchdog.onForeground()
         if (::tokStatsView.isInitialized) refreshTokenStats()
+    }
+
+    override fun onPause() {
+        UiWatchdog.onBackground()
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -444,6 +458,256 @@ class SettingsActivity : Activity() {
             "Фоновый режим батареи: $battStr"
     }
 
+    private fun showAutoTunePreview(mode: AiPresetMode) {
+        val url = eUrl.text.toString().trim().ifEmpty { Store.DEFAULT_URL }
+        val model = eModel.text.toString().trim().ifEmpty { Store.DEFAULT_MODEL }
+        val proto = selectedProto()
+        val avail = Store.modelIds(this, activeProfile)
+        val plan = AiTuner.recommend(
+            url = url,
+            proto = proto,
+            model = model,
+            availableModels = avail,
+            mode = mode,
+            currentSystem = eSys.text.toString()
+        )
+
+        val body = LinearLayout(this)
+        body.orientation = LinearLayout.VERTICAL
+        body.setPadding(dp(16), dp(8), dp(16), dp(8))
+
+        val headCard = LinearLayout(this)
+        headCard.orientation = LinearLayout.VERTICAL
+        headCard.setPadding(dp(12), dp(10), dp(12), dp(10))
+        headCard.background = roundedStroke(Pal.accentSoft, Pal.user, dp(1), dp(12).toFloat())
+        headCard.addView(label("Режим: ${plan.mode.title}", 14.5f, Pal.text, true))
+        val detTv = label("Определено: ${plan.traits.family}", 12.5f, Pal.sub, false)
+        detTv.setPadding(0, dp(3), 0, 0)
+        headCard.addView(detTv)
+        body.addView(headCard, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val listBox = LinearLayout(this)
+        listBox.orientation = LinearLayout.VERTICAL
+        for (r in plan.reasons) {
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.setPadding(dp(11), dp(8), dp(11), dp(8))
+            item.background = roundedStroke(Pal.surface, Pal.border, dp(1), dp(11).toFloat())
+
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.addView(label(r.param, 13f, Pal.text, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+            val valBadge = label(r.value, 11.5f, Pal.user, true)
+            valBadge.setPadding(dp(7), dp(3), dp(7), dp(3))
+            valBadge.background = rounded(Pal.bg, dp(8).toFloat())
+            row.addView(valBadge)
+            item.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+
+            val exp = label(r.explanation, 12f, Pal.sub, false)
+            exp.setLineSpacing(0f, 1.15f)
+            exp.setPadding(0, dp(4), 0, 0)
+            item.addView(exp)
+
+            val ilp = LinearLayout.LayoutParams(MATCH, WRAP)
+            ilp.topMargin = dp(7)
+            listBox.addView(item, ilp)
+        }
+
+        val sv = ScrollView(this)
+        sv.addView(listBox, ViewGroup.LayoutParams(MATCH, WRAP))
+        val maxH = (resources.displayMetrics.heightPixels * 0.52f).toInt()
+        body.addView(sv, LinearLayout.LayoutParams(MATCH, maxH).apply { topMargin = dp(6) })
+
+        dlg()
+            .setTitle("✨ Рекомендованные настройки")
+            .setView(body)
+            .setPositiveButton("Применить всё") { _, _ -> applyTunePlan(plan) }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun applyTunePlan(plan: TunePlan) {
+        selectedMode = plan.mode
+        if (!autoPerTaskOn) {
+            Store.setPresetMode(this, plan.mode.id)
+        }
+
+        eMax.setText(plan.maxTokens.toString())
+        eTemp.setText(plan.temp)
+        eTopP.setText(plan.topP)
+        swStream.isChecked = plan.stream
+        swCache.isChecked = plan.supportsCache
+        swWeb.isChecked = plan.supportsWeb
+        swThink.isChecked = plan.think
+        eThinkBudget.setText(plan.thinkBudget.toString())
+        if (plan.auxModel.isNotEmpty()) eAuxModel.setText(plan.auxModel)
+        swAutoTitle.isChecked = plan.autoTitle
+        swAutoCompress.isChecked = plan.autoCompress
+        swAutoMem.isChecked = plan.autoMem
+        if (plan.suggestedSystem != null) {
+            eSys.setText(plan.suggestedSystem)
+        }
+
+        refreshAdvisorCard()
+        Diag.crumb("Settings", "Применён автоподбор: ${plan.mode.title} (${plan.traits.family})")
+        Toast.makeText(
+            this,
+            "✨ Настройки «${plan.mode.title}» применены. Нажмите «Сохранить изменения» внизу.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun showGlossaryDialog() {
+        val sv = ScrollView(this)
+        val tv = label(AiTuner.glossaryText(), 13f, Pal.text, false)
+        tv.setLineSpacing(0f, 1.25f)
+        tv.setPadding(dp(18), dp(12), dp(18), dp(14))
+        tv.setTextIsSelectable(true)
+        sv.addView(tv)
+        dlg()
+            .setTitle("❓ Словарь настроек ИИ")
+            .setView(sv)
+            .setPositiveButton("Понятно", null)
+            .show()
+    }
+
+    private fun currentSnapshot(): SettingsSnapshot {
+        val proto = if (::rbOpenAi.isInitialized) selectedProto() else activeProfile.proto
+        val url = if (::eUrl.isInitialized) eUrl.text.toString().trim().ifEmpty { activeProfile.url } else activeProfile.url
+        val model = if (::eModel.isInitialized) eModel.text.toString().trim().ifEmpty { activeProfile.model } else activeProfile.model
+        val aux = if (::eAuxModel.isInitialized) eAuxModel.text.toString().trim() else activeProfile.auxModel
+        val maxTok = if (::eMax.isInitialized) (eMax.text.toString().trim().toIntOrNull() ?: Store.maxTokens(this)) else Store.maxTokens(this)
+        val tempStr = if (::eTemp.isInitialized) eTemp.text.toString().trim() else Store.temp(this)
+        val topPStr = if (::eTopP.isInitialized) eTopP.text.toString().trim() else Store.topP(this)
+        val stream = if (::swStream.isInitialized) swStream.isChecked else Store.stream(this)
+        val cache = if (::swCache.isInitialized) swCache.isChecked else activeProfile.supportsCache
+        val web = if (::swWeb.isInitialized) swWeb.isChecked else activeProfile.supportsWeb
+        val think = if (::swThink.isInitialized) swThink.isChecked else Store.think(this)
+        val budget = if (::eThinkBudget.isInitialized) (eThinkBudget.text.toString().trim().toIntOrNull() ?: Store.thinkBudget(this)) else Store.thinkBudget(this)
+        val autoT = if (::swAutoTitle.isInitialized) swAutoTitle.isChecked else Store.autoTitle(this)
+        val autoM = if (::swAutoMem.isInitialized) swAutoMem.isChecked else Store.autoMem(this)
+        val autoC = if (::swAutoCompress.isInitialized) swAutoCompress.isChecked else Store.autoCompress(this)
+        val sys = if (::eSys.isInitialized) eSys.text.toString() else Store.system(this)
+        return SettingsSnapshot(
+            url = url,
+            proto = proto,
+            model = model,
+            auxModel = aux,
+            availableModels = Store.modelIds(this, activeProfile),
+            maxTokens = maxTok,
+            tempStr = tempStr,
+            topPStr = topPStr,
+            stream = stream,
+            supportsCache = cache,
+            supportsWeb = web,
+            think = think,
+            thinkBudget = budget,
+            autoTitle = autoT,
+            autoMem = autoM,
+            autoCompress = autoC,
+            systemPrompt = sys
+        )
+    }
+
+    private fun applyAdviceFix(a: SettingsAdvice) {
+        when (a.fixId) {
+            AiTuner.FIX_THINK_MAX -> eMax.setText(a.fixValue.ifEmpty { "16384" })
+            AiTuner.FIX_THINK_TEMP -> {
+                eTemp.setText("")
+                eTopP.setText("")
+            }
+            AiTuner.FIX_CACHE_ON -> swCache.isChecked = true
+            AiTuner.FIX_WEB_OFF -> swWeb.isChecked = false
+            AiTuner.FIX_AUX_MODEL -> if (a.fixValue.isNotEmpty()) eAuxModel.setText(a.fixValue)
+            AiTuner.FIX_LOCAL_OPT -> {
+                eMax.setText("4096")
+                swAutoTitle.isChecked = false
+                swAutoMem.isChecked = false
+            }
+            AiTuner.FIX_STREAM_ON -> swStream.isChecked = true
+            AiTuner.FIX_HIGH_TEMP -> eTemp.setText("0.7")
+            AiTuner.FIX_UNCENSORED_SYS -> eSys.setText("")
+        }
+        Diag.crumb("Advisor", "Исправлено: ${a.fixId}")
+    }
+
+    private fun refreshAdvisorCard() {
+        if (!::advisorHost.isInitialized) return
+        advisorHost.removeAllViews()
+        val list = AiTuner.auditSettings(currentSnapshot())
+
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(14), dp(12), dp(14), dp(12))
+
+        if (list.isEmpty()) {
+            card.background = roundedStroke(Pal.surface, Pal.ok, dp(1), dp(15).toFloat())
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            val ic = ImageView(this)
+            ic.setImageDrawable(VectorIcon(IconId.CHECK, Pal.ok, 2.2f))
+            row.addView(ic, LinearLayout.LayoutParams(dp(18), dp(18)).apply { rightMargin = dp(8) })
+            row.addView(label("Советник: настройки оптимальны — конфликтов нет", 13f, Pal.ok, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+            card.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+        } else {
+            val hasWarn = list.any { it.severity == AdviceSeverity.WARN }
+            card.background = roundedStroke(Pal.surface, if (hasWarn) Pal.err else Pal.user, dp(1), dp(15).toFloat())
+
+            val head = LinearLayout(this)
+            head.orientation = LinearLayout.HORIZONTAL
+            head.gravity = Gravity.CENTER_VERTICAL
+            val hTv = label("💡 Советник настроек (${list.size})", 14f, Pal.text, true)
+            head.addView(hTv, LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (list.size > 1) {
+                val fixAll = label("✨ Исправить всё", 12f, Pal.white, true)
+                fixAll.setPadding(dp(10), dp(5), dp(10), dp(5))
+                fixAll.background = withRipple(rounded(Pal.user, dp(10).toFloat()))
+                Anim.bindPress(fixAll)
+                fixAll.setOnClickListener {
+                    for (it in list) applyAdviceFix(it)
+                    refreshAdvisorCard()
+                    Toast.makeText(this, "✅ Все рекомендации применены. Нажмите «Сохранить изменения»", Toast.LENGTH_LONG).show()
+                }
+                head.addView(fixAll)
+            }
+            card.addView(head, LinearLayout.LayoutParams(MATCH, WRAP))
+
+            for (adv in list) {
+                val item = LinearLayout(this)
+                item.orientation = LinearLayout.VERTICAL
+                item.setPadding(dp(10), dp(8), dp(10), dp(8))
+                item.background = rounded(Pal.bg, dp(11).toFloat())
+
+                val r1 = LinearLayout(this)
+                r1.orientation = LinearLayout.HORIZONTAL
+                r1.gravity = Gravity.CENTER_VERTICAL
+                val tColor = if (adv.severity == AdviceSeverity.WARN) Pal.err else Pal.user
+                r1.addView(label(adv.title, 12.5f, tColor, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+                val fixBtn = label(adv.fixLabel, 11.5f, Pal.white, true)
+                fixBtn.setPadding(dp(9), dp(4), dp(9), dp(4))
+                fixBtn.background = withRipple(rounded(Pal.user, dp(8).toFloat()))
+                Anim.bindPress(fixBtn)
+                fixBtn.setOnClickListener {
+                    applyAdviceFix(adv)
+                    refreshAdvisorCard()
+                    Toast.makeText(this, "✅ Применено: ${adv.title}", Toast.LENGTH_SHORT).show()
+                }
+                r1.addView(fixBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(8) })
+                item.addView(r1, LinearLayout.LayoutParams(MATCH, WRAP))
+
+                val dTv = label(adv.detail, 11.5f, Pal.sub, false)
+                dTv.setLineSpacing(0f, 1.15f)
+                dTv.setPadding(0, dp(4), 0, 0)
+                item.addView(dTv)
+
+                card.addView(item, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(7) })
+            }
+        }
+        advisorHost.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
     private fun build(restoreScrollY: Int) {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -463,6 +727,40 @@ class SettingsActivity : Activity() {
         col.setPadding(dp(12), dp(2), dp(12), dp(24))
         scrollView.addView(col, ViewGroup.LayoutParams(MATCH, WRAP))
         root.addView(scrollView, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        // ==================== БЫСТРЫЙ МАСТЕР И СОВЕТНИК ====================
+        val wizCard = LinearLayout(this)
+        wizCard.orientation = LinearLayout.HORIZONTAL
+        wizCard.gravity = Gravity.CENTER_VERTICAL
+        wizCard.setPadding(dp(13), dp(11), dp(12), dp(11))
+        wizCard.background = withRipple(roundedStroke(Pal.accentSoft, Pal.user, dp(1), dp(15).toFloat()))
+        Anim.bindPress(wizCard, scaleDown = 0.97f)
+        wizCard.setOnClickListener {
+            SetupWizard.show(this) {
+                activeProfile = Store.activeProfile(this)
+                val savedMode = Store.presetMode(this)
+                autoPerTaskOn = savedMode == Store.MODE_AUTO
+                selectedMode = AiPresetMode.fromId(savedMode)
+                build(restoreScrollY = 0)
+            }
+        }
+        val wIc = ImageView(this)
+        wIc.setImageDrawable(VectorIcon(IconId.SPARK, Pal.user, 2.0f))
+        wizCard.addView(wIc, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(10) })
+        val wTxt = LinearLayout(this)
+        wTxt.orientation = LinearLayout.VERTICAL
+        wTxt.addView(label("🪄 Мастер быстрой настройки (3 шага)", 14f, Pal.text, true))
+        wTxt.addView(label("Подключит сервис и подберёт всё сам за 30 секунд", 12f, Pal.sub, false))
+        wizCard.addView(wTxt, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val wGo = label("Старт ›", 12.5f, Pal.white, true)
+        wGo.setPadding(dp(10), dp(5), dp(10), dp(5))
+        wGo.background = rounded(Pal.user, dp(10).toFloat())
+        wizCard.addView(wGo, LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(8) })
+        col.addView(wizCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
+
+        advisorHost = LinearLayout(this)
+        advisorHost.orientation = LinearLayout.VERTICAL
+        col.addView(advisorHost, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
 
         // ==================== 1. ПОДКЛЮЧЕНИЕ И ПРОФИЛИ ====================
         val cConn = sectionCard("Подключение и профили API", IconId.SETTINGS, topMarginDp = 10)
@@ -550,6 +848,100 @@ class SettingsActivity : Activity() {
         result.visibility = View.GONE
         add(cConn, result, 8)
 
+        // ==================== 1.5. УМНЫЙ АВТОПОДБОР НАСТРОЕК ====================
+        val cTune = sectionCard("Умный автоподбор настроек", IconId.SPARK)
+        val detectedTraits = AiTuner.detectTraits(activeProfile.url, activeProfile.proto, activeProfile.model)
+        val tuneIntro = label(
+            "Не нужно гадать с параметрами — выберите, для чего вам сейчас ИИ, и приложение само подберёт оптимальные настройки с объяснением каждого пункта.",
+            12.5f, Pal.sub, false
+        )
+        tuneIntro.setLineSpacing(0f, 1.18f)
+        cTune.addView(tuneIntro)
+
+        val detBadge = label("Определена модель: ${detectedTraits.family}", 12f, Pal.user, true)
+        detBadge.setPadding(dp(10), dp(6), dp(10), dp(6))
+        detBadge.background = rounded(Pal.accentSoft, dp(10).toFloat())
+        add(cTune, detBadge, 8)
+        swAutoPerTask = addSwitchRow(
+            cTune,
+            "✨ Авто под каждое сообщение",
+            "Сам определяет задачу (код, анализ, текст, быстро) прямо в чате",
+            autoPerTaskOn,
+            topDp = 8
+        ) { on ->
+            autoPerTaskOn = on
+            Store.setPresetMode(this, if (on) Store.MODE_AUTO else selectedMode.id)
+        }
+        addDivider(cTune, 6)
+
+        val modes = AiPresetMode.values()
+        val modeGrid = LinearLayout(this)
+        modeGrid.orientation = LinearLayout.VERTICAL
+        val modeCards = ArrayList<Pair<AiPresetMode, LinearLayout>>()
+
+        fun refreshModeGrid() {
+            for ((m, card) in modeCards) {
+                val sel = m == selectedMode
+                card.background = withRipple(
+                    if (sel) roundedStroke(Pal.accentSoft, Pal.user, dp(1), dp(12).toFloat())
+                    else roundedStroke(Pal.bg, Pal.border, dp(1), dp(12).toFloat())
+                )
+            }
+        }
+
+        for (rIdx in 0..2) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (cIdx in 0..1) {
+                val m = modes[rIdx * 2 + cIdx]
+                val card = LinearLayout(this)
+                card.orientation = LinearLayout.VERTICAL
+                card.setPadding(dp(10), dp(9), dp(10), dp(9))
+                Anim.bindPress(card, scaleDown = 0.95f)
+                card.setOnClickListener {
+                    selectedMode = m
+                    refreshModeGrid()
+                    showAutoTunePreview(m)
+                }
+
+                val h = LinearLayout(this)
+                h.orientation = LinearLayout.HORIZONTAL
+                h.gravity = Gravity.CENTER_VERTICAL
+                val ic = ImageView(this)
+                ic.setImageDrawable(VectorIcon(m.icon, Pal.user, 1.9f))
+                h.addView(ic, LinearLayout.LayoutParams(dp(16), dp(16)).apply { rightMargin = dp(6) })
+                val t = label(m.title, 13f, Pal.text, true)
+                t.maxLines = 1
+                t.ellipsize = TextUtils.TruncateAt.END
+                h.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
+                card.addView(h, LinearLayout.LayoutParams(MATCH, WRAP))
+
+                val d = label(m.shortDesc, 11f, Pal.sub, false)
+                d.maxLines = 2
+                d.ellipsize = TextUtils.TruncateAt.END
+                d.setPadding(0, dp(3), 0, 0)
+                card.addView(d)
+
+                modeCards.add(m to card)
+                val clp = LinearLayout.LayoutParams(0, MATCH, 1f)
+                if (cIdx == 0) clp.rightMargin = dp(8)
+                row.addView(card, clp)
+            }
+            val rlp = LinearLayout.LayoutParams(MATCH, WRAP)
+            if (rIdx > 0) rlp.topMargin = dp(8)
+            modeGrid.addView(row, rlp)
+        }
+        refreshModeGrid()
+        add(cTune, modeGrid, 10)
+
+        val tuneBtns = LinearLayout(this)
+        tuneBtns.orientation = LinearLayout.HORIZONTAL
+        val autoBtn = button("✨ Подобрать автоматически", true) { showAutoTunePreview(selectedMode) }
+        val glossBtn = button("❓ Что это значит?", false) { showGlossaryDialog() }
+        tuneBtns.addView(autoBtn, LinearLayout.LayoutParams(0, WRAP, 1.25f).apply { rightMargin = dp(8) })
+        tuneBtns.addView(glossBtn, LinearLayout.LayoutParams(0, WRAP, 0.9f))
+        add(cTune, tuneBtns, 10)
+
         // ==================== 2. МОДЕЛЬ И ГЕНЕРАЦИЯ ====================
         val cModel = sectionCard("Модель и генерация", IconId.SPARK)
         fieldLabel(cModel, "Основная модель", topDp = 0)
@@ -623,6 +1015,7 @@ class SettingsActivity : Activity() {
         numRow.addView(colTemp, lpHalf1)
         numRow.addView(colTopP, LinearLayout.LayoutParams(0, WRAP, 1f))
         add(cModel, numRow, 10)
+        add(cModel, label("Подсказка: 0.2 — точность и код · 0.7 — баланс · 0.9+ — креатив. Если сомневаетесь, нажмите «Подобрать автоматически» выше.", 11.5f, Pal.sub, false), 5)
 
         addDivider(cModel, 10)
 
@@ -798,8 +1191,8 @@ class SettingsActivity : Activity() {
 
         val actRow = LinearLayout(this)
         actRow.orientation = LinearLayout.HORIZONTAL
-        val diagBtn = button("🐞 Диагностика", false) {
-            ExportHelper.showDiagDialog(this, null, emptyList(), "")
+        val diagBtn = button("🐞 Центр диагностики", false) {
+            DiagHolder.open(this, null, emptyList(), "")
         }
         val resetBtn = button("Сбросить токены", false) {
             Store.resetTokens(this)
@@ -824,6 +1217,7 @@ class SettingsActivity : Activity() {
         root.addView(footer, LinearLayout.LayoutParams(MATCH, WRAP))
 
         setContentView(root)
+        refreshAdvisorCard()
         if (restoreScrollY > 0) {
             scrollView.post { scrollView.scrollTo(0, restoreScrollY) }
         }
@@ -960,6 +1354,7 @@ class SettingsActivity : Activity() {
         Store.setMem(this, eMem.text.toString().trim(), swAutoMem.isChecked)
         Store.setAutoTitle(this, swAutoTitle.isChecked)
         Store.setAutoCompress(this, swAutoCompress.isChecked)
+        Store.setPresetMode(this, if (swAutoPerTask.isChecked) Store.MODE_AUTO else selectedMode.id)
         Store.setTextSize(this, seek.progress + 10)
         Store.setAnimations(this, swAnims.isChecked)
         Store.setHaptics(this, swHaptics.isChecked)

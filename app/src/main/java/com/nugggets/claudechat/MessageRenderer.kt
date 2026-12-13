@@ -30,6 +30,7 @@ class MessageRenderer(
 ) {
     interface Callbacks {
         fun onOpenSettings()
+        fun onOpenWizard()
         fun onRetry()
         fun onPickModel()
         fun onShowDiag()
@@ -214,13 +215,23 @@ class MessageRenderer(
             ss.setPadding(0, activity.dp(4), 0, activity.dp(12))
             setupCard.addView(ss)
 
-            val b = activity.label("Открыть настройки", 14.5f, Pal.white, true)
+            val wBtn = activity.label("🪄 Настроить за 30 секунд", 14.5f, Pal.white, true)
+            wBtn.gravity = Gravity.CENTER
+            wBtn.setPadding(activity.dp(20), activity.dp(11), activity.dp(20), activity.dp(11))
+            wBtn.background = withRipple(rounded(Pal.user, activity.dp(12).toFloat()))
+            Anim.bindPress(wBtn)
+            wBtn.setOnClickListener { callbacks.onOpenWizard() }
+            setupCard.addView(wBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+            val b = activity.label("Открыть полные настройки", 13.5f, Pal.text, false)
             b.gravity = Gravity.CENTER
-            b.setPadding(activity.dp(20), activity.dp(11), activity.dp(20), activity.dp(11))
-            b.background = withRipple(rounded(Pal.user, activity.dp(12).toFloat()))
+            b.setPadding(activity.dp(16), activity.dp(9), activity.dp(16), activity.dp(9))
+            b.background = withRipple(roundedStroke(Pal.bg, Pal.border, activity.dp(1), activity.dp(12).toFloat()))
             Anim.bindPress(b)
             b.setOnClickListener { callbacks.onOpenSettings() }
-            setupCard.addView(b, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val blp2 = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp2.topMargin = activity.dp(8)
+            setupCard.addView(b, blp2)
 
             val clp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             clp.topMargin = activity.dp(14)
@@ -415,8 +426,35 @@ class MessageRenderer(
         }, 1600L)
     }
 
-    /** Маленькая шапка ассистента: мини-аватар искры + имя модели. */
-    private fun buildAssistantHeader(modelName: String): LinearLayout {
+    private fun showTuneExplainDialog(badge: String, explain: String) {
+        val sv = android.widget.ScrollView(activity)
+        val tv = activity.label(explain, 13f, Pal.text, false)
+        tv.setLineSpacing(0f, 1.22f)
+        tv.setPadding(activity.dp(18), activity.dp(12), activity.dp(18), activity.dp(14))
+        tv.setTextIsSelectable(true)
+        sv.addView(tv)
+        activity.dlg()
+            .setTitle("Почему выбраны эти настройки ($badge)")
+            .setView(sv)
+            .setPositiveButton("Понятно", null)
+            .setNeutralButton("❓ Словарь") { _, _ ->
+                val gsv = android.widget.ScrollView(activity)
+                val gtv = activity.label(AiTuner.glossaryText(), 13f, Pal.text, false)
+                gtv.setLineSpacing(0f, 1.24f)
+                gtv.setPadding(activity.dp(18), activity.dp(12), activity.dp(18), activity.dp(14))
+                gtv.setTextIsSelectable(true)
+                gsv.addView(gtv)
+                activity.dlg()
+                    .setTitle("❓ Словарь настроек ИИ")
+                    .setView(gsv)
+                    .setPositiveButton("Понятно", null)
+                    .show()
+            }
+            .show()
+    }
+
+    /** Маленькая шапка ассистента: мини-аватар искры + имя модели + кликабельный бейдж режима подбора. */
+    private fun buildAssistantHeader(m: Msg): LinearLayout {
         val row = LinearLayout(activity)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
@@ -431,11 +469,29 @@ class MessageRenderer(
         avLp.rightMargin = activity.dp(7)
         row.addView(avatar, avLp)
 
-        val shortModel = modelName.substringAfterLast('/').ifBlank { "Ассистент" }
+        val shortModel = m.model.substringAfterLast('/').ifBlank { "Ассистент" }
         val mdl = activity.label(shortModel, 12f, Pal.sub, true)
         mdl.maxLines = 1
         mdl.ellipsize = TextUtils.TruncateAt.END
         row.addView(mdl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        if (m.tuneBadge.isNotEmpty()) {
+            val isAuto = m.tuneBadge.startsWith("✨")
+            val chip = activity.label(m.tuneBadge, 11f, if (isAuto) Pal.user else Pal.sub, true)
+            chip.maxLines = 1
+            chip.setPadding(activity.dp(8), activity.dp(3), activity.dp(8), activity.dp(3))
+            chip.background = withRipple(
+                if (isAuto) roundedStroke(Pal.accentSoft, Pal.border, activity.dp(1), activity.dp(10).toFloat())
+                else roundedStroke(Pal.surface, Pal.border, activity.dp(1), activity.dp(10).toFloat())
+            )
+            if (m.tuneExplain.isNotEmpty()) {
+                Anim.bindPress(chip, scaleDown = 0.94f)
+                chip.setOnClickListener { showTuneExplainDialog(m.tuneBadge, m.tuneExplain) }
+            }
+            val clp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            clp.leftMargin = activity.dp(6)
+            row.addView(chip, clp)
+        }
         return row
     }
 
@@ -772,7 +828,7 @@ class MessageRenderer(
             wrap.orientation = LinearLayout.VERTICAL
             wrap.setPadding(activity.dp(4), activity.dp(8), activity.dp(4), activity.dp(8))
 
-            wrap.addView(buildAssistantHeader(m.model))
+            wrap.addView(buildAssistantHeader(m))
 
             val statusRow = LinearLayout(activity)
             statusRow.orientation = LinearLayout.HORIZONTAL
@@ -862,7 +918,7 @@ class MessageRenderer(
         group.orientation = LinearLayout.VERTICAL
         group.setPadding(activity.dp(4), activity.dp(8), activity.dp(4), activity.dp(2))
 
-        group.addView(buildAssistantHeader(m.model))
+        group.addView(buildAssistantHeader(m))
 
         if (m.thinking.isNotEmpty()) {
             val spLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)

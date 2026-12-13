@@ -47,6 +47,7 @@ class HistoryActivity : Activity(), ChatEngine.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.crumb("History", "Открыт экран истории")
         Pal.load(this)
         styleWindow()
         build()
@@ -55,11 +56,13 @@ class HistoryActivity : Activity(), ChatEngine.Listener {
 
     override fun onResume() {
         super.onResume()
+        UiWatchdog.onForeground()
         ChatEngine.addListener(this)
         reloadAndRender(animate = false)
     }
 
     override fun onPause() {
+        UiWatchdog.onBackground()
         ChatEngine.removeListener(this)
         super.onPause()
     }

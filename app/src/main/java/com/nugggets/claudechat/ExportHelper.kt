@@ -345,7 +345,7 @@ object ExportHelper {
             .setView(wrap)
             .setPositiveButton("Скопировать") { _, _ -> copy(c, report) }
             .setNeutralButton("Очистить лог") { _, _ ->
-                Diag.clear()
+                Diag.clear(c)
                 toast(c, "Журнал очищен")
             }
             .setNegativeButton("Закрыть", null)
@@ -470,6 +470,39 @@ object ExportHelper {
             }
             .setNegativeButton("Закрыть", null)
             .show()
+    }
+
+    /** Сохраняет полный диагностический ZIP-бандл в папку «Загрузки». */
+    fun saveDiagBundle(c: Context, chat: Chat?, pending: List<Att>, note: String): Pair<String, Int>? {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val zipName = "claudechat-diag-$stamp.zip"
+        return try {
+            var count = 0
+            if (Build.VERSION.SDK_INT >= 29) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, zipName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = c.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                    ?: throw Exception("Не удалось создать файл в Загрузках")
+                c.contentResolver.openOutputStream(uri)?.use { out ->
+                    count = Diag.writeBundleZip(c, chat, pending, note, out)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dlDir.mkdirs()
+                FileOutputStream(File(dlDir, zipName)).use { out ->
+                    count = Diag.writeBundleZip(c, chat, pending, note, out)
+                }
+            }
+            Diag.record(DiagLevel.INFO, "DIAG", "ZIP-бандл сохранён в Загрузки: $zipName ($count файлов)")
+            zipName to count
+        } catch (e: Exception) {
+            Diag.logErr("saveDiagBundle", e)
+            null
+        }
     }
 
     fun extFor(lang: String): String = when (lang.lowercase()) {

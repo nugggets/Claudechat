@@ -50,6 +50,7 @@ class GenService : Service() {
                     startForeground(NOTIF_ID, notif)
                 }
                 inForeground = true
+                Diag.bg("GenService переведён в Foreground (active=$count)")
             } catch (e: Exception) {
                 Diag.logErr("GenService.startForeground", e)
             }
@@ -62,6 +63,7 @@ class GenService : Service() {
         }
 
         if (count <= 0) {
+            Diag.bg("GenService остановлен (активных задач нет)")
             releaseWakeLock()
             stopForegroundCompat()
             stopSelf()

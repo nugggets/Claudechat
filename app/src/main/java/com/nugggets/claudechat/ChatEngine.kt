@@ -139,6 +139,7 @@ object ChatEngine {
 
     fun stop(context: Context, chatId: String) {
         val t = tasks[chatId] ?: return
+        Diag.bg("Остановка генерации chat=$chatId (elapsed=${t.elapsedSec()}с)")
         t.status = "Остановка…"
         t.req.cancel()
         notifyStatus(chatId)
@@ -182,14 +183,19 @@ object ChatEngine {
             sumBlock = "\n\nКраткое содержание начала этого разговора (старые сообщения убраны ради экономии контекста):\n" + chat.summary
         }
 
-        val userSys = if (chat.sys.isNotBlank()) chat.sys else Store.system(app)
+        val devMode = chat.devMode || Builder.findBaseZipFile(Store.attDir(app), chat) != null
+        val activeModel = chat.modelOverride.ifBlank { pr.model }
+        val lastUser = full.lastOrNull { it.role == "user" }
+        val tuned = AiTuner.resolveForRequest(app, chat, pr, activeModel, lastUser, devMode)
+
+        val rawUserSys = if (chat.sys.isNotBlank()) chat.sys else Store.system(app)
+        val userSys = if (tuned.dropDefaultSystem) "" else rawUserSys
         val today = SimpleDateFormat("EEEE, d MMMM yyyy", Locale("ru")).format(Date())
         val dateLine = "Текущая дата: $today."
         val prof = Store.profile(app).trim()
         val memText = Store.mem(app).trim()
         val profBlock = (if (prof.isEmpty()) "" else "\n\nЧто нужно знать о собеседнике (учитывай это, не пересказывай без необходимости):\n" + prof) +
             (if (memText.isEmpty()) "" else "\n\nПамять о собеседнике (заметки из прошлых разговоров; используй к месту, не упоминай без необходимости):\n" + memText)
-        val devMode = chat.devMode || Builder.findBaseZipFile(Store.attDir(app), chat) != null
         val devBlock = if (devMode) "\n\n" + Builder.DEV_SYSTEM_ADDON.trim() else ""
         val fullSys = if (userSys.isBlank()) {
             (profBlock + sumBlock + devBlock).trim()
@@ -197,33 +203,37 @@ object ChatEngine {
             dateLine + "\n\n" + userSys + profBlock + sumBlock + devBlock
         }
 
-        val temp = Store.temp(app).replace(',', '.').toDoubleOrNull()?.coerceIn(0.0, 2.0)
-        val topP = Store.topP(app).replace(',', '.').toDoubleOrNull()?.coerceIn(0.0, 1.0)
-        val activeModel = chat.modelOverride.ifBlank { pr.model }
-
         val cfg = Cfg(
             url = pr.url,
             key = pr.key,
             model = activeModel,
-            maxTokens = Store.maxTokens(app),
+            maxTokens = tuned.maxTokens,
             system = fullSys,
             proto = pr.proto,
             auth = pr.auth,
             stream = Store.stream(app),
-            temp = temp,
-            topP = topP,
+            temp = tuned.temp,
+            topP = tuned.topP,
             web = pr.supportsWeb,
-            think = Store.think(app),
-            thinkBudget = Store.thinkBudget(app),
+            think = tuned.think,
+            thinkBudget = tuned.thinkBudget,
             cache = pr.supportsCache && pr.proto == ApiProto.ANTHROPIC,
             extraHeaders = pr.extraHeaders
         )
 
-        val msg = Msg("assistant", "", model = activeModel)
+        val msg = Msg(
+            role = "assistant",
+            text = "",
+            model = activeModel,
+            tuneBadge = tuned.badge,
+            tuneExplain = tuned.explanation
+        )
         chat.msgs.add(msg)
         val req = Req(cfg, Store.attDir(app))
         val task = GenTask(chat.id, chat, msg, req, activeModel, now)
+        task.status = "${tuned.statusPrefix} · Подготовка…"
         tasks[chat.id] = task
+        Diag.bg("Старт задачи chat=${chat.id}, model=$activeModel, tune=${tuned.badge}, temp=${tuned.temp}, max=${tuned.maxTokens}, think=${tuned.think}")
 
         Store.saveAsync(app, chat)
         GenService.sync(app, force = true)
@@ -332,6 +342,7 @@ object ChatEngine {
             Store.save(app, task.chat)
 
             tasks.remove(task.chatId)
+            Diag.bg("Завершение задачи chat=${task.chatId}: elapsed=${elapsed}мс, text=${finalText.length}, think=${finalThink.length}, err=${e2?.take(80) ?: "нет"}, left=${tasks.size}")
             GenService.sync(app, force = true)
             notifyEngineState()
             notifyChatUpdated(task.chatId, structural = true)

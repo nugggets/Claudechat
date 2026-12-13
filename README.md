@@ -1,18 +1,18 @@
-# Claude Chat v4.5 (Android)
+# Claude Chat v5.4 (Android)
 
 Быстрый нативный Android-клиент для **Anthropic Claude**, **OpenAI-совместимых облачных API** (OpenRouter, DeepSeek, Venice AI, кастомные прокси) и **локальных серверов в Termux** (`http://127.0.0.1:8080/v1`, `llama-server`, Ollama) без внешних библиотек.
 
 ## Локальная сборка APK в Termux (одной строкой)
 
-Скачайте `ClaudeChat-v4_5.zip` в «Загрузки» и выполните:
+Скачайте `ClaudeChat-v5_4.zip` в «Загрузки» и выполните:
 
 ```bash
-V=4.5; D=~/claudechat; OUT=~/storage/downloads/ClaudeChat-v$V.apk; T0=$(date +%s); Z=$(ls -t ~/storage/downloads/ClaudeChat-v4_5*.zip 2>/dev/null | head -n 1); echo ""; echo "━━━ Сборка ClaudeChat v$V ━━━"; [ -n "$Z" ] || { echo "❌ Архив ClaudeChat-v4_5*.zip не найден в Загрузках"; false; } && mkdir -p "$D" && cd "$D" && echo "🧹 [1/4] Очистка старых файлов в app/src..." && rm -rf "$D/app/src" && echo "📦 [2/4] Распаковка $(basename "$Z")..." && unzip -oq "$Z" && echo "🔨 [3/4] Компиляция APK..." && AAPT=$(command -v aapt2 || echo "$PREFIX/bin/aapt2") && if gradle assembleRelease ${AAPT:+-Pandroid.aapt2FromMavenOverride="$AAPT"} --console=plain > build.log 2>&1; then cp app/build/outputs/apk/release/app-release.apk "$OUT" && SZ=$(du -h "$OUT" | cut -f1) && DT=$(($(date +%s)-T0)) && echo "✅ [4/4] Готово за ${DT}с ($SZ)" && echo "📲 Файл: Загрузки/ClaudeChat-v$V.apk" && echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━"; else echo "❌ Ошибка сборки:"; echo "───────────────────────────"; grep -E "^e:|FAILURE:|ERROR:|Exception|error:" build.log | tail -n 25; echo "───────────────────────────"; echo "📄 Полный лог: ~/claudechat/build.log"; fi
+V=5.4; D=~/claudechat; OUT=~/storage/downloads/ClaudeChat-v$V.apk; T0=$(date +%s); Z=$(ls -t ~/storage/downloads/ClaudeChat-v5_4*.zip 2>/dev/null | head -n 1); echo ""; echo "━━━ Сборка ClaudeChat v$V ━━━"; [ -n "$Z" ] || { echo "❌ Архив ClaudeChat-v5_4*.zip не найден в Загрузках"; false; } && mkdir -p "$D" && cd "$D" && echo "🧹 [1/4] Очистка старых файлов в app/src..." && rm -rf "$D/app/src" && echo "📦 [2/4] Распаковка $(basename "$Z")..." && unzip -oq "$Z" && echo "🔨 [3/4] Компиляция APK..." && AAPT=$(command -v aapt2 || echo "$PREFIX/bin/aapt2") && if gradle assembleRelease ${AAPT:+-Pandroid.aapt2FromMavenOverride="$AAPT"} --console=plain > build.log 2>&1; then cp app/build/outputs/apk/release/app-release.apk "$OUT" && SZ=$(du -h "$OUT" | cut -f1) && DT=$(($(date +%s)-T0)) && echo "✅ [4/4] Готово за ${DT}с ($SZ)" && echo "📲 Файл: Загрузки/ClaudeChat-v$V.apk" && echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━"; else echo "❌ Ошибка сборки:"; echo "───────────────────────────"; grep -E "^e:|FAILURE:|ERROR:|Exception|error:" build.log | tail -n 25; echo "───────────────────────────"; echo "📄 Полный лог: ~/claudechat/build.log"; fi
 ```
 
 Подпись `app/claudechat.jks` неизменна — обновление ставится поверх любой предыдущей версии без потери чатов и ключей.
 
-## Возможности v4.5
+## Возможности v5.4
 
 - **Фоновая генерация без обрывов (`ChatEngine` + `GenService` + `WakeLock`):** можно спокойно выходить из чата, открывать историю, создавать новые чаты, вести несколько генераций параллельно и сворачивать приложение. В шторке показывается статус, таймер и кнопка «Остановить».
 - **Универсальные профили API:** переключение между любым числом профилей с готовыми шаблонами (*Anthropic, OpenRouter, DeepSeek, Venice AI, локальный `llama-server` в Termux, Прокси*), поддержка протоколов `/v1/messages` и `/v1/chat/completions`, авторизации `x-api-key` / `Bearer` / `Без ключа`, доп. заголовков, `Retry-After` и кэширования промпта + истории на Anthropic.
@@ -57,3 +57,12 @@ V=4.5; D=~/claudechat; OUT=~/storage/downloads/ClaudeChat-v$V.apk; T0=$(date +%s
 - **4.3** — нативная подсветка синтаксиса кода (`Syntax.kt`, 15+ языков), плавный спойлер «Размышления» с поворотным шевроном, анимированное подтверждение копирования (`✓`), аватары моделей и современные асимметричные пузыри.
 - **4.4** — редизайн «Истории» (группировка по дням и относительное время) и «Настроек» (карточные секции, визуальные превью тем `2×2`, живое превью шрифта, современные `Switch` и закреплённая кнопка сохранения).
 - **4.5** — собственные плавные нижние шторки (`BottomSheet.kt`) со свайпом вниз вместо системных меню, полноэкранный просмотрщик фото с щипковым зумом/двойным тапом/сохранением, прогресс-бар загрузки и переключатель фона холста в `ArtifactActivity`.
+- **4.6** — фикс совместимости регулярного выражения с Android ICU (`Md.kt`), защита старта с экраном восстановления при сбое.
+- **4.7** — структурированное ядро диагностики (`Diag.kt`): постоянный журнал `session.log` с ротацией, архив последних 10 крашей, `ApplicationExitInfo` (Android 11+), хлебные крошки и авто-маскировка всех API-ключей.
+- **4.8** — сетевой и SSE-инспектор (`NetRecord`): история последних 25 запросов, Connect, TTFB, скорость в токенах/сек, `CacheRead`, повторы и детектор длинных пауз SSE.
+- **4.9** — полноценный «Центр диагностики» (`DiagActivity`) в стиле 4 тем и `topPad` с 4 вкладками (*Сводка / Сеть / Живой лог с фильтрами / Краши*).
+- **5.0** — авто-самопроверка в 1 тап (`SelfCheck.kt`: Keystore, JSON/вложения, фоновые права, DNS/TCP, `/models`, живой тест ответа) и детектор фризов главного потока (`UiWatchdog.kt`).
+- **5.1** — экспорт полного санитизированного диагностического ZIP-бандла в «Загрузки» (`ai_summary.txt`, `full_report.txt`, `net_history.json`, `self_check.txt`, `freezes.txt`, `session.log`, `crashes/`), компактный «Умный отчёт для ИИ» в 1 тап и живой индикатор ошибок/фризов на иконке `🐞` в шапке чата.
+- **5.2** — умный автоподбор настроек (`AiTuner.kt`): автоопределение семейства модели/сервера, 6 понятных режимов задач (*Баланс, Код, Анализ, Тексты, Свободный, Быстро*), предпросмотр с объяснением каждого параметра и встроенный словарь настроек простым языком.
+- **5.3** — режим **«✨ Авто под задачу»** прямо в чате: пилюля выбора режима в панели ввода, автоопределение типа задачи по тексту и вложениям, кликабельный бейдж у каждого ответа ассистента с подробным объяснением выбранных параметров.
+- **5.4** — пошаговый **Мастер быстрой настройки за 30 секунд** (`SetupWizard.kt`, 3 шага без жаргона) и автоматический **«Советник настроек»**, который находит конфликты, переплату токенов и неоптимальные параметры и исправляет их в 1 тап.

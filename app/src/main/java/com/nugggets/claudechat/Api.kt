@@ -140,6 +140,35 @@ private class ThinkTagSplitter(
 
 /** Универсальный HTTP/SSE клиент для Anthropic (/v1/messages) и OpenAI-совместимых API (/v1/chat/completions). */
 class Req(private val cfg: Cfg, private val attDir: File? = null) {
+    private class NetMetrics(val t0: Long) {
+        var connectMs: Long = 0L
+        var firstTokenMs: Long = 0L
+        var sseEvents: Int = 0
+        var lastSseMs: Long = 0L
+        var maxGapMs: Long = 0L
+        var stallWarned: Boolean = false
+
+        fun markFirstToken() {
+            if (firstTokenMs == 0L) firstTokenMs = System.currentTimeMillis()
+        }
+
+        fun ttfbMs(): Long = if (firstTokenMs >= t0 && firstTokenMs > 0L) (firstTokenMs - t0) else 0L
+
+        fun onSseChunk() {
+            val now = System.currentTimeMillis()
+            sseEvents++
+            if (lastSseMs > 0L) {
+                val gap = now - lastSseMs
+                if (gap > maxGapMs) maxGapMs = gap
+                if (gap >= 8000L && !stallWarned) {
+                    stallWarned = true
+                    Diag.warn("SSE", "Длинная пауза в потоке: ${gap / 1000L} с без чанков")
+                }
+            }
+            lastSseMs = now
+        }
+    }
+
     private var noStream = false
     private var omitStreamOptions = false
     private val streamOn: Boolean get() = cfg.stream && !noStream
@@ -428,7 +457,7 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
         var attempt = 0
         while (true) {
             try {
-                return once(bytes, kb, onStatus, onThinking, onDelta)
+                return once(bytes, kb, attempt, onStatus, onThinking, onDelta)
             } catch (e: ApiError) {
                 val c = e.code
                 val m = e.message ?: ""
@@ -471,13 +500,19 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
     private fun once(
         bytes: ByteArray,
         kb: Int,
+        retries: Int,
         onStatus: (String) -> Unit,
         onThinking: (String) -> Unit,
         onDelta: (String) -> Unit
     ): Res {
         val res = Res()
         val t0 = System.currentTimeMillis()
+        val metrics = NetMetrics(t0)
         val urlStr = endpoint()
+        val reqPrev = Diag.lastReqPreview
+        var httpCode = 0
+        var ct = ""
+        var errMsg = ""
         Diag.lastEndpoint = urlStr
         Diag.lastHttpCode = 0
         Diag.lastContentType = ""
@@ -491,9 +526,24 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
             URL(urlStr).openConnection() as HttpURLConnection
         } catch (e: Exception) {
             Diag.logErr("openConnection", e)
-            throw ApiError("Неверный адрес API: ${cfg.url}")
+            val bad = "Неверный адрес API: ${cfg.url}"
+            Diag.recordNet(
+                tsMs = t0, method = "POST", endpoint = urlStr, proto = cfg.proto.id,
+                model = cfg.model, stream = streamOn, reqBytes = bytes.size, httpCode = 0,
+                contentType = "", connectMs = 0L, ttfbMs = 0L, totalMs = System.currentTimeMillis() - t0,
+                retries = retries, error = bad, reqPreview = reqPrev
+            )
+            throw ApiError(bad)
         }
         conn = c
+        val wrappedThink: (String) -> Unit = { th ->
+            if (th.isNotEmpty()) metrics.markFirstToken()
+            onThinking(th)
+        }
+        val wrappedDelta: (String) -> Unit = { d ->
+            if (d.isNotEmpty()) metrics.markFirstToken()
+            onDelta(d)
+        }
         try {
             onStatus("Подключение ($kb КБ)…")
             c.requestMethod = "POST"
@@ -505,41 +555,73 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
             c.outputStream.use { it.write(bytes) }
 
             onStatus("Ожидание ответа от ${cfg.model}…")
-            val code = c.responseCode
-            val ct = (c.contentType ?: "").lowercase()
-            Diag.lastHttpCode = code
+            httpCode = c.responseCode
+            metrics.connectMs = System.currentTimeMillis() - t0
+            ct = (c.contentType ?: "").lowercase()
+            Diag.lastHttpCode = httpCode
             Diag.lastContentType = ct
-            Diag.log("Ответ: HTTP $code, Content-Type=$ct (${System.currentTimeMillis() - t0} мс)")
+            Diag.log("Ответ: HTTP $httpCode, Content-Type=$ct (${metrics.connectMs} мс)")
 
-            if (code !in 200..299) {
+            if (httpCode !in 200..299) {
                 val raw = readAll(c.errorStream)
                 Diag.lastRespPreview = raw.take(1500)
-                val msg = friendly(code, raw)
+                val msg = friendly(httpCode, raw)
                 val retryAfter = c.getHeaderField("Retry-After")?.trim()?.toIntOrNull() ?: 0
-                Diag.lastError = "HTTP $code: $msg"
-                Diag.log("Ошибка HTTP $code: ${raw.replace("\n", " ").take(300)}")
-                throw ApiError(msg, code, retryAfter)
+                Diag.lastError = "HTTP $httpCode: $msg"
+                errMsg = msg
+                Diag.log("Ошибка HTTP $httpCode: ${raw.replace("\n", " ").take(300)}")
+                throw ApiError(msg, httpCode, retryAfter)
             }
             if (streamOn && (ct.contains("event-stream") || ct.isEmpty())) {
-                readSse(c, res, onStatus, onThinking, onDelta)
+                readSse(c, res, metrics, onStatus, wrappedThink, wrappedDelta)
             } else {
                 onStatus("Чтение полного ответа…")
                 val full = readAll(c.inputStream)
                 Diag.lastRespPreview = full.take(1500)
-                parseFull(full, res, onStatus, onThinking, onDelta)
+                parseFull(full, res, onStatus, wrappedThink, wrappedDelta)
             }
             Diag.lastDurationMs = System.currentTimeMillis() - t0
             Diag.lastCacheReadTok = res.cacheReadTok
             Diag.lastCacheWriteTok = res.cacheWriteTok
-            Diag.log("Завершено за ${Diag.lastDurationMs} мс (in=${res.inTok}, out=${res.outTok}, cacheR=${res.cacheReadTok}, cacheW=${res.cacheWriteTok}, stop=${res.stop})")
         } catch (e: ApiError) {
             Diag.lastDurationMs = System.currentTimeMillis() - t0
+            if (errMsg.isEmpty()) errMsg = e.message ?: "ApiError"
             throw e
         } catch (e: Exception) {
             Diag.lastDurationMs = System.currentTimeMillis() - t0
             Diag.logErr("once", e)
-            if (!cancelled) throw ApiError(netMsg(e))
+            if (!cancelled) {
+                errMsg = netMsg(e)
+                throw ApiError(errMsg)
+            }
         } finally {
+            val totalMs = System.currentTimeMillis() - t0
+            Diag.recordNet(
+                tsMs = t0,
+                method = "POST",
+                endpoint = urlStr,
+                proto = cfg.proto.id,
+                model = cfg.model,
+                stream = streamOn,
+                reqBytes = bytes.size,
+                httpCode = httpCode,
+                contentType = ct,
+                connectMs = metrics.connectMs,
+                ttfbMs = metrics.ttfbMs(),
+                totalMs = totalMs,
+                inTok = res.inTok,
+                outTok = res.outTok,
+                cacheReadTok = res.cacheReadTok,
+                cacheWriteTok = res.cacheWriteTok,
+                sseEvents = metrics.sseEvents,
+                maxGapMs = metrics.maxGapMs,
+                retries = retries,
+                stopReason = res.stop,
+                cancelled = cancelled,
+                error = errMsg,
+                reqPreview = reqPrev,
+                respPreview = Diag.lastRespPreview.take(900)
+            )
             try {
                 c.disconnect()
             } catch (_: Exception) {
@@ -557,6 +639,7 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
     private fun readSse(
         c: HttpURLConnection,
         res: Res,
+        metrics: NetMetrics,
         onStatus: (String) -> Unit,
         onThinking: (String) -> Unit,
         onDelta: (String) -> Unit
@@ -600,6 +683,7 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
                 val data = trimmed.substring(5).trim()
                 if (data.isEmpty() || data == "[DONE]") continue
                 Diag.lastSseEventsCount++
+                metrics.onSseChunk()
                 val o = try {
                     JSONObject(data)
                 } catch (_: Exception) {
@@ -905,12 +989,25 @@ fun fetchModels(cfg: Cfg): List<String> {
         else ->
             if (cfg.proto == ApiProto.ANTHROPIC) "$u/v1/models?limit=1000" else "$u/v1/models"
     }
+    val t0 = System.currentTimeMillis()
+    var httpCode = 0
+    var connectMs = 0L
+    var ct = ""
+    var errMsg = ""
+    var respNote = ""
     Diag.log("GET $endpoint (proto=${cfg.proto.id})")
     val c = try {
         URL(endpoint).openConnection() as HttpURLConnection
     } catch (e: Exception) {
         Diag.logErr("fetchModels", e)
-        throw ApiError("Неверный адрес API: ${cfg.url}")
+        val bad = "Неверный адрес API: ${cfg.url}"
+        Diag.recordNet(
+            tsMs = t0, method = "GET", endpoint = endpoint, proto = cfg.proto.id,
+            model = "models", stream = false, reqBytes = 0, httpCode = 0,
+            contentType = "", connectMs = 0L, ttfbMs = 0L, totalMs = System.currentTimeMillis() - t0,
+            error = bad
+        )
+        throw ApiError(bad)
     }
     try {
         c.requestMethod = "GET"
@@ -934,11 +1031,16 @@ fun fetchModels(cfg: Cfg): List<String> {
                 }
             }
         }
-        val code = c.responseCode
-        if (code !in 200..299) {
+        httpCode = c.responseCode
+        connectMs = System.currentTimeMillis() - t0
+        ct = (c.contentType ?: "").lowercase()
+        if (httpCode !in 200..299) {
             val raw = c.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            Diag.log("fetchModels HTTP $code: ${raw.take(200)}")
-            throw ApiError(Req.friendly(code, raw), code)
+            respNote = raw.take(600)
+            Diag.log("fetchModels HTTP $httpCode: ${raw.take(200)}")
+            val msg = Req.friendly(httpCode, raw)
+            errMsg = msg
+            throw ApiError(msg, httpCode)
         }
         val raw = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         val root = JSONObject(raw)
@@ -951,14 +1053,32 @@ fun fetchModels(cfg: Cfg): List<String> {
             if (id.isNotEmpty()) out.add(id)
         }
         if (out.isEmpty()) throw ApiError("Список моделей пуст")
-        Diag.log("Загружено моделей с сервера: ${out.size}")
+        respNote = "Загружено моделей: ${out.size} (${out.take(5).joinToString(", ")})"
         return out.toList()
     } catch (e: ApiError) {
+        if (errMsg.isEmpty()) errMsg = e.message ?: "ApiError"
         throw e
     } catch (e: Exception) {
         Diag.logErr("fetchModels", e)
-        throw ApiError("Ошибка: " + (e.message ?: e.javaClass.simpleName))
+        errMsg = "Ошибка: " + (e.message ?: e.javaClass.simpleName)
+        throw ApiError(errMsg)
     } finally {
+        Diag.recordNet(
+            tsMs = t0,
+            method = "GET",
+            endpoint = endpoint,
+            proto = cfg.proto.id,
+            model = "models",
+            stream = false,
+            reqBytes = 0,
+            httpCode = httpCode,
+            contentType = ct,
+            connectMs = connectMs,
+            ttfbMs = connectMs,
+            totalMs = System.currentTimeMillis() - t0,
+            error = errMsg,
+            respPreview = respNote
+        )
         try {
             c.disconnect()
         } catch (_: Exception) {
