@@ -89,7 +89,7 @@ class GenService : Service() {
                 action = ACTION_STOP_ALL
             }
         }
-        val stopPi = PendingIntent.getService(this, 2, stopIntent, piFlags)
+        val stopPi = PendingIntent.getForegroundService(this, 2, stopIntent, piFlags)
 
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_fg)

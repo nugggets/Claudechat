@@ -88,8 +88,6 @@ object Store {
         "Fable 5.1" to "claude-fable-5-1"
     )
 
-    val MODELS get() = DEFAULT_MODELS
-
     val PRESETS = listOf(
         ProfilePreset(
             name = "Anthropic (официальный)",
@@ -349,12 +347,6 @@ object Store {
         return true
     }
 
-    fun baseUrl(c: Context): String = activeProfile(c).url
-    fun apiKey(c: Context): String = activeProfile(c).key
-    fun model(c: Context): String = activeProfile(c).model
-    fun bearer(c: Context): Boolean = activeProfile(c).auth == AuthMode.BEARER
-    fun web(c: Context): Boolean = activeProfile(c).supportsWeb
-
     fun modelIds(c: Context, profile: ApiProfile = activeProfile(c)): List<String> {
         if (profile.models.isNotEmpty()) return profile.models
         return if (profile.proto == ApiProto.ANTHROPIC) DEFAULT_MODELS.map { it.second }
@@ -420,8 +412,25 @@ object Store {
     fun textSize(c: Context): Int = p(c).getInt("size", 16).coerceIn(10, 32)
     fun setTextSize(c: Context, v: Int) { p(c).edit().putInt("size", v.coerceIn(10, 32)).apply() }
 
-    fun dark(c: Context): Boolean = p(c).getBoolean("dark", true)
-    fun setDark(c: Context, v: Boolean) { p(c).edit().putBoolean("dark", v).apply() }
+    fun themeId(c: Context): String {
+        val saved = p(c).getString("theme_id", null)
+        if (!saved.isNullOrBlank()) return saved
+        return if (p(c).getBoolean("dark", true)) AppTheme.WARM_DARK.id else AppTheme.WARM_LIGHT.id
+    }
+    fun setThemeId(c: Context, id: String) {
+        val th = AppTheme.fromId(id)
+        p(c).edit().putString("theme_id", th.id).putBoolean("dark", th.isDark).apply()
+    }
+    fun dark(c: Context): Boolean = AppTheme.fromId(themeId(c)).isDark
+    fun setDark(c: Context, v: Boolean) {
+        setThemeId(c, if (v) AppTheme.WARM_DARK.id else AppTheme.WARM_LIGHT.id)
+    }
+
+    fun haptics(c: Context): Boolean = p(c).getBoolean("haptics", true)
+    fun setHaptics(c: Context, v: Boolean) { p(c).edit().putBoolean("haptics", v).apply() }
+
+    fun animations(c: Context): Boolean = p(c).getBoolean("anims", true)
+    fun setAnimations(c: Context, v: Boolean) { p(c).edit().putBoolean("anims", v).apply() }
 
     fun topPad(c: Context): Int = p(c).getInt("toppad", 72).coerceIn(0, 240)
     fun setTopPad(c: Context, v: Int) { p(c).edit().putInt("toppad", v.coerceIn(0, 240)).apply() }
@@ -733,5 +742,77 @@ object Store {
             listCache = null
         }
         return n
+    }
+
+    // ==================== СТАТИСТИКА И ОЧИСТКА ХРАНИЛИЩА ====================
+
+    data class StorageStats(
+        val chatCount: Int,
+        val chatBytes: Long,
+        val attCount: Int,
+        val attBytes: Long,
+        val orphanCount: Int,
+        val orphanBytes: Long
+    )
+
+    private fun referencedAttFiles(c: Context, extraProtected: Set<String> = emptySet()): Set<String> {
+        val used = HashSet<String>()
+        used.addAll(extraProtected)
+        for (ch in list(c)) {
+            for (m in ch.msgs) {
+                for (a in m.atts) {
+                    used.add(a.file)
+                    used.add(a.file + ".orig.zip")
+                }
+            }
+        }
+        for (t in ChatEngine.allTasks()) {
+            for (m in t.chat.msgs) {
+                for (a in m.atts) {
+                    used.add(a.file)
+                    used.add(a.file + ".orig.zip")
+                }
+            }
+        }
+        return used
+    }
+
+    fun storageStats(c: Context, extraProtected: Set<String> = emptySet()): StorageStats {
+        synchronized(ioLock) {
+            val cFiles = dir(c).listFiles { x -> x.name.endsWith(".json") } ?: emptyArray()
+            val cBytes = cFiles.sumOf { it.length() }
+            val aFiles = attDir(c).listFiles() ?: emptyArray()
+            val aBytes = aFiles.sumOf { it.length() }
+            val used = referencedAttFiles(c, extraProtected)
+            var oCnt = 0
+            var oBytes = 0L
+            for (f in aFiles) {
+                if (f.isFile && !used.contains(f.name)) {
+                    oCnt++
+                    oBytes += f.length()
+                }
+            }
+            return StorageStats(cFiles.size, cBytes, aFiles.size, aBytes, oCnt, oBytes)
+        }
+    }
+
+    /** Безопасно удаляет осиротевшие файлы вложений, не привязанные ни к одному чату. */
+    fun cleanOrphanAttachments(c: Context, extraProtected: Set<String> = emptySet()): Pair<Int, Long> {
+        synchronized(ioLock) {
+            val aFiles = attDir(c).listFiles() ?: return 0 to 0L
+            val used = referencedAttFiles(c, extraProtected)
+            var deleted = 0
+            var freed = 0L
+            for (f in aFiles) {
+                if (f.isFile && !used.contains(f.name)) {
+                    val len = f.length()
+                    if (f.delete()) {
+                        deleted++
+                        freed += len
+                    }
+                }
+            }
+            return deleted to freed
+        }
     }
 }

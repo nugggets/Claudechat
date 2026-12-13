@@ -1,30 +1,39 @@
 package com.nugggets.claudechat
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
+import java.util.UUID
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
 class SettingsActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private lateinit var scrollView: ScrollView
+    private lateinit var topHeader: LinearLayout
     private lateinit var col: LinearLayout
     private lateinit var activeProfile: ApiProfile
 
@@ -48,17 +57,19 @@ class SettingsActivity : Activity() {
     private lateinit var rbAuthB: RadioButton
     private lateinit var rbAuthNone: RadioButton
 
-    private lateinit var cbStream: CheckBox
-    private lateinit var cbCache: CheckBox
-    private lateinit var cbWeb: CheckBox
-    private lateinit var cbThink: CheckBox
-    private lateinit var cbAutoMem: CheckBox
-    private lateinit var cbAutoTitle: CheckBox
-    private lateinit var cbAutoCompress: CheckBox
-    private lateinit var cbDark: CheckBox
+    private lateinit var swStream: Switch
+    private lateinit var swCache: Switch
+    private lateinit var swWeb: Switch
+    private lateinit var swThink: Switch
+    private lateinit var swAutoMem: Switch
+    private lateinit var swAutoTitle: Switch
+    private lateinit var swAutoCompress: Switch
+    private lateinit var swAnims: Switch
+    private lateinit var swHaptics: Switch
 
     private lateinit var seek: SeekBar
     private lateinit var lblSize: TextView
+    private lateinit var tokStatsView: TextView
     private lateinit var result: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,21 +77,69 @@ class SettingsActivity : Activity() {
         Pal.load(this)
         styleWindow()
         activeProfile = Store.activeProfile(this)
-        build()
+        build(restoreScrollY = 0)
     }
 
-    private fun add(v: View, top: Int) {
+    override fun onResume() {
+        super.onResume()
+        if (::tokStatsView.isInitialized) refreshTokenStats()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        finishSmooth()
+    }
+
+    private fun fmt(n: Long): String = String.format(Locale.getDefault(), "%,d", n)
+
+    private fun tintColors(): ColorStateList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(Pal.user, Pal.sub)
+    )
+
+    private fun switchTrackColors(): ColorStateList = ColorStateList(
+        arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+        intArrayOf(Pal.accentSoft, Pal.border)
+    )
+
+    private fun add(parent: LinearLayout, v: View, topDp: Int) {
         val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.topMargin = dp(top)
-        col.addView(v, lp)
+        lp.topMargin = dp(topDp)
+        parent.addView(v, lp)
     }
 
-    private fun head(t: String) {
-        add(label(t, 17f, Pal.text, true), 24)
+    private fun sectionCard(title: String, icon: IconId, topMarginDp: Int = 14): LinearLayout {
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.HORIZONTAL
+        header.gravity = Gravity.CENTER_VERTICAL
+        header.setPadding(dp(4), dp(topMarginDp), dp(4), dp(6))
+
+        val iv = ImageView(this)
+        iv.setImageDrawable(VectorIcon(icon, Pal.user, 2.0f))
+        val ilp = LinearLayout.LayoutParams(dp(16), dp(16))
+        ilp.rightMargin = dp(7)
+        header.addView(iv, ilp)
+
+        val tv = label(title.uppercase(Locale("ru")), 11.5f, Pal.sub, true)
+        tv.letterSpacing = 0.08f
+        header.addView(tv)
+        col.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(14), dp(12), dp(14), dp(14))
+        card.background = roundedStroke(Pal.surface, Pal.border, dp(1), dp(16).toFloat())
+        col.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
+        return card
     }
 
-    private fun small(t: String) {
-        add(label(t, 13f, Pal.sub, false), 12)
+    private fun fieldLabel(parent: LinearLayout, t: String, topDp: Int = 10) {
+        add(parent, label(t, 12.5f, Pal.sub, false), topDp)
     }
 
     private fun field(hint: String, value: String): EditText {
@@ -89,28 +148,167 @@ class SettingsActivity : Activity() {
         e.setText(value)
         e.setTextColor(Pal.text)
         e.setHintTextColor(Pal.sub)
-        e.textSize = 15f
-        e.background = rounded(Pal.field, dp(10).toFloat())
-        e.setPadding(dp(12), dp(10), dp(12), dp(10))
+        e.textSize = 14.5f
+        e.background = roundedStroke(Pal.bg, Pal.border, dp(1), dp(11).toFloat())
+        e.setPadding(dp(12), dp(9), dp(12), dp(9))
         e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         return e
     }
 
-    private fun check(t: String, on: Boolean): CheckBox {
-        val c = CheckBox(this)
-        c.text = t
-        c.setTextColor(Pal.text)
-        c.isChecked = on
-        return c
+    private fun styledRadio(text: String): RadioButton = RadioButton(this).apply {
+        id = View.generateViewId()
+        this.text = text
+        textSize = 14f
+        setTextColor(Pal.text)
+        buttonTintList = tintColors()
+        setPadding(dp(6), dp(5), dp(4), dp(5))
+    }
+
+    /** Современная строка-переключатель Switch с заголовком, пояснением и тапом по всей строке. */
+    private fun addSwitchRow(
+        parent: LinearLayout,
+        title: String,
+        subtitle: String = "",
+        checked: Boolean,
+        topDp: Int = 8,
+        onChange: ((Boolean) -> Unit)? = null
+    ): Switch {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(2), dp(7), dp(2), dp(7))
+        row.background = withRipple(rounded(0x00000000, dp(10).toFloat()))
+
+        val textCol = LinearLayout(this)
+        textCol.orientation = LinearLayout.VERTICAL
+        textCol.addView(label(title, 14f, Pal.text, false))
+        if (subtitle.isNotEmpty()) {
+            val sub = label(subtitle, 12f, Pal.sub, false)
+            sub.setPadding(0, dp(2), 0, 0)
+            textCol.addView(sub)
+        }
+        val tlp = LinearLayout.LayoutParams(0, WRAP, 1f)
+        tlp.rightMargin = dp(10)
+        row.addView(textCol, tlp)
+
+        val sw = Switch(this)
+        sw.isChecked = checked
+        sw.thumbTintList = tintColors()
+        sw.trackTintList = switchTrackColors()
+        sw.setOnCheckedChangeListener { v, isChecked ->
+            Anim.haptic(v, false)
+            onChange?.invoke(isChecked)
+        }
+        row.addView(sw, LinearLayout.LayoutParams(WRAP, WRAP))
+        row.setOnClickListener { sw.toggle() }
+
+        add(parent, row, topDp)
+        return sw
+    }
+
+    private fun addDivider(parent: LinearLayout, topDp: Int = 6) {
+        val d = View(this)
+        d.setBackgroundColor(Pal.border)
+        d.alpha = 0.5f
+        val lp = LinearLayout.LayoutParams(MATCH, dp(1))
+        lp.topMargin = dp(topDp)
+        parent.addView(d, lp)
     }
 
     private fun button(t: String, filled: Boolean, a: () -> Unit): TextView {
-        val b = label(t, 15f, if (filled) Pal.white else Pal.text, true)
+        val b = label(t, 14.5f, if (filled) Pal.white else Pal.text, true)
         b.gravity = Gravity.CENTER
-        b.setPadding(dp(16), dp(12), dp(16), dp(12))
-        b.background = rounded(if (filled) Pal.user else Pal.field, dp(12).toFloat())
+        b.setPadding(dp(14), dp(11), dp(14), dp(11))
+        b.background = withRipple(
+            if (filled) rounded(Pal.user, dp(12).toFloat())
+            else roundedStroke(Pal.bg, Pal.border, dp(1), dp(12).toFloat())
+        )
+        Anim.bindPress(b)
         b.setOnClickListener { a() }
         return b
+    }
+
+    private fun miniBtn(t: String, a: () -> Unit): TextView {
+        val b = label(t, 12f, Pal.text, true)
+        b.setPadding(dp(10), dp(7), dp(10), dp(7))
+        b.background = withRipple(roundedStroke(Pal.bg, Pal.border, dp(1), dp(10).toFloat()))
+        Anim.bindPress(b)
+        b.setOnClickListener { a() }
+        return b
+    }
+
+    private fun styleSeekBar(sb: SeekBar) {
+        sb.progressTintList = ColorStateList.valueOf(Pal.user)
+        sb.thumbTintList = ColorStateList.valueOf(Pal.user)
+        sb.progressBackgroundTintList = ColorStateList.valueOf(Pal.border)
+    }
+
+    /** Визуальная мини-карточка темы с живым превью палитры (фон, пузырь, код, акцент). */
+    private fun buildThemePreviewCard(th: AppTheme, selected: Boolean): LinearLayout {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(dp(10), dp(10), dp(10), dp(9))
+        card.background = withRipple(
+            roundedStroke(
+                th.bg,
+                if (selected) th.accent else Pal.border,
+                if (selected) dp(2) else dp(1),
+                dp(14).toFloat()
+            )
+        )
+        Anim.bindPress(card, scaleDown = 0.94f)
+        card.setOnClickListener {
+            val savedY = if (::scrollView.isInitialized) scrollView.scrollY else 0
+            Store.setThemeId(this, th.id)
+            Pal.load(this)
+            styleWindow()
+            build(restoreScrollY = savedY)
+        }
+
+        // Имитация мини-чата внутри превью
+        val userMock = View(this)
+        userMock.background = rounded(th.userBubble, dp(6).toFloat())
+        val ulp = LinearLayout.LayoutParams(dp(56), dp(10))
+        ulp.gravity = Gravity.END
+        ulp.bottomMargin = dp(6)
+        card.addView(userMock, ulp)
+
+        val aiRow = LinearLayout(this)
+        aiRow.orientation = LinearLayout.HORIZONTAL
+        aiRow.gravity = Gravity.CENTER_VERTICAL
+        val dot = View(this)
+        dot.background = rounded(th.accent, dp(4).toFloat())
+        val dlp = LinearLayout.LayoutParams(dp(8), dp(8))
+        dlp.rightMargin = dp(5)
+        aiRow.addView(dot, dlp)
+        val line1 = View(this)
+        line1.background = rounded(th.text, dp(3).toFloat())
+        line1.alpha = 0.72f
+        aiRow.addView(line1, LinearLayout.LayoutParams(dp(52), dp(5)))
+        val alLp = LinearLayout.LayoutParams(MATCH, WRAP)
+        alLp.bottomMargin = dp(6)
+        card.addView(aiRow, alLp)
+
+        val codeMock = View(this)
+        codeMock.background = roundedStroke(th.code, th.border, dp(1), dp(5).toFloat())
+        val clp = LinearLayout.LayoutParams(MATCH, dp(12))
+        clp.bottomMargin = dp(8)
+        card.addView(codeMock, clp)
+
+        val nameRow = LinearLayout(this)
+        nameRow.orientation = LinearLayout.HORIZONTAL
+        nameRow.gravity = Gravity.CENTER_VERTICAL
+        val title = label(th.title, 11.5f, th.text, selected)
+        title.maxLines = 1
+        title.ellipsize = TextUtils.TruncateAt.END
+        nameRow.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (selected) {
+            val check = ImageView(this)
+            check.setImageDrawable(VectorIcon(IconId.CHECK, th.accent, 2.4f))
+            nameRow.addView(check, LinearLayout.LayoutParams(dp(14), dp(14)))
+        }
+        card.addView(nameRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        return card
     }
 
     private fun applyPreset(pr: ProfilePreset) {
@@ -125,136 +323,211 @@ class SettingsActivity : Activity() {
             AuthMode.BEARER -> rbAuthB.isChecked = true
             AuthMode.NONE -> rbAuthNone.isChecked = true
         }
-        cbCache.isChecked = pr.supportsCache
-        if (pr.proto != ApiProto.ANTHROPIC) cbWeb.isChecked = false
+        swCache.isChecked = pr.supportsCache
+        if (pr.proto != ApiProto.ANTHROPIC) swWeb.isChecked = false
         Toast.makeText(this, "Шаблон «${pr.name}» подставлен. Вставьте ключ (если нужен) и нажмите «Сохранить»", Toast.LENGTH_LONG).show()
+    }
+
+    private fun createProfileFromPresetDialog() {
+        showActionSheet(
+            title = "Новый профиль из шаблона",
+            subtitle = "Адрес, протокол и авторизация подставятся автоматически",
+            items = Store.PRESETS.map { pr ->
+                SheetItem(
+                    title = pr.name,
+                    subtitle = "${pr.proto.id} · ${pr.url}",
+                    icon = IconId.SPARK,
+                    badge = pr.proto.id
+                ) {
+                    val fresh = ApiProfile(
+                        id = UUID.randomUUID().toString().take(8),
+                        name = pr.name,
+                        url = pr.url,
+                        key = "",
+                        proto = pr.proto,
+                        auth = pr.auth,
+                        model = pr.defaultModel,
+                        auxModel = pr.defaultAuxModel,
+                        supportsCache = pr.supportsCache,
+                        supportsWeb = false,
+                        extraHeaders = pr.extraHeaders
+                    )
+                    Store.upsertProfile(this, fresh, makeActive = true)
+                    activeProfile = fresh
+                    build(restoreScrollY = 0)
+                    Toast.makeText(this, "Создан профиль «${fresh.name}»", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 
     private fun switchProfileDialog() {
         val list = Store.profiles(this)
-        val labels = list.map { p ->
-            val mark = if (p.id == activeProfile.id) "✓ " else ""
-            "$mark${p.name} (${p.proto.id}: ${p.model})"
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Сохранённые профили API")
-            .setItems(labels) { _, which ->
-                val chosen = list[which]
-                Store.setActiveProfile(this, chosen.id)
-                activeProfile = chosen
-                build()
+        val footers = mutableListOf(
+            SheetFooterBtn("+ Новый", filled = true) { createProfileFromPresetDialog() },
+            SheetFooterBtn("Копия") {
+                val dup = activeProfile.copy(
+                    id = UUID.randomUUID().toString().take(8),
+                    name = activeProfile.name + " (копия)"
+                )
+                Store.upsertProfile(this, dup, makeActive = true)
+                activeProfile = dup
+                build(restoreScrollY = 0)
+                Toast.makeText(this, "Создана копия профиля", Toast.LENGTH_SHORT).show()
             }
-            .setPositiveButton("+ Новый профиль") { _, _ ->
-                val fresh = ApiProfile(name = "Новый API", proto = ApiProto.OPENAI, auth = AuthMode.BEARER, url = "https://", model = "")
-                Store.upsertProfile(this, fresh, makeActive = true)
-                activeProfile = fresh
-                build()
-            }
-            .setNeutralButton("Удалить текущий") { _, _ ->
-                if (Store.deleteProfile(this, activeProfile.id)) {
-                    activeProfile = Store.activeProfile(this)
-                    build()
-                    Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "Нельзя удалить единственный профиль", Toast.LENGTH_SHORT).show()
+        )
+        if (list.size > 1) {
+            footers.add(SheetFooterBtn("Удалить", destructive = true) {
+                dlg()
+                    .setMessage("Удалить профиль «${activeProfile.name}»?")
+                    .setPositiveButton("Удалить") { _, _ ->
+                        if (Store.deleteProfile(this, activeProfile.id)) {
+                            activeProfile = Store.activeProfile(this)
+                            build(restoreScrollY = 0)
+                            Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+            })
+        }
+        showActionSheet(
+            title = "Профили API (${list.size})",
+            subtitle = "Переключайтесь между провайдерами в одно касание",
+            items = list.map { p ->
+                val noKey = p.auth != AuthMode.NONE && p.key.isBlank()
+                SheetItem(
+                    title = p.name,
+                    subtitle = "${p.proto.id} · ${p.model.ifEmpty { "модель не задана" }}",
+                    icon = IconId.LAYERS,
+                    badge = if (noKey) "нет ключа" else "",
+                    checked = p.id == activeProfile.id
+                ) {
+                    Store.setActiveProfile(this, p.id)
+                    activeProfile = p
+                    build(restoreScrollY = 0)
                 }
-            }
-            .setNegativeButton("Закрыть", null)
-            .show()
+            },
+            footerButtons = footers
+        )
     }
 
-    private fun build() {
+    private fun pickModelForField(target: EditText, title: String) {
+        val ids = Store.modelIds(this, activeProfile)
+        if (ids.isEmpty()) {
+            Toast.makeText(this, "Сначала загрузите список моделей с сервера", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showSearchablePicker(
+            title = title,
+            items = ids,
+            selected = target.text.toString().trim(),
+            extraBtnLabel = "🔄 Обновить с сервера",
+            onExtraBtn = { loadModels(target) }
+        ) { picked ->
+            target.setText(picked)
+        }
+    }
+
+    private fun refreshTokenStats() {
+        val mainIn = Store.tokIn(this)
+        val mainOut = Store.tokOut(this)
+        val auxIn = Store.auxTokIn(this)
+        val auxOut = Store.auxTokOut(this)
+        val st = Store.storageStats(this)
+        val orphanStr = if (st.orphanCount > 0) " (лишних: ${st.orphanCount})" else ""
+        val battStr = if (Diag.isBatteryUnrestricted(this)) "без ограничений ✅" else "ограничен ⚠"
+        tokStatsView.text = "Токены осн.: ${fmt(mainIn)} вх / ${fmt(mainOut)} исх\n" +
+            "Служебные: ${fmt(auxIn)} вх / ${fmt(auxOut)} исх\n" +
+            "Хранилище: ${st.chatCount} чат. (${ExportHelper.formatBytes(st.chatBytes)}) · " +
+            "${st.attCount} влож. (${ExportHelper.formatBytes(st.attBytes)})$orphanStr\n" +
+            "Фоновый режим батареи: $battStr"
+    }
+
+    private fun build(restoreScrollY: Int) {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Pal.bg)
-        root.addView(topBar("Настройки", "←") { finish() }, LinearLayout.LayoutParams(MATCH, WRAP))
+        topHeader = topBar("Настройки", "←") { finishSmooth() }
+        root.addView(topHeader, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        val sv = ScrollView(this)
+        val topSep = View(this)
+        topSep.setBackgroundColor(Pal.border)
+        topSep.alpha = 0.55f
+        root.addView(topSep, LinearLayout.LayoutParams(MATCH, dp(1)))
+
+        scrollView = ScrollView(this)
+        scrollView.clipToPadding = false
         col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(16), dp(4), dp(16), dp(32))
-        sv.addView(col, ViewGroup.LayoutParams(MATCH, WRAP))
-        root.addView(sv, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        col.setPadding(dp(12), dp(2), dp(12), dp(24))
+        scrollView.addView(col, ViewGroup.LayoutParams(MATCH, WRAP))
+        root.addView(scrollView, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        // --- Профиль подключения ---
-        head("Подключение и профили API")
+        // ==================== 1. ПОДКЛЮЧЕНИЕ И ПРОФИЛИ ====================
+        val cConn = sectionCard("Подключение и профили API", IconId.SETTINGS, topMarginDp = 10)
         val pCount = Store.profiles(this).size
-        add(button("🔀 Профиль: ${activeProfile.name} (всего: $pCount)", false) { switchProfileDialog() }, 8)
+        val profRow = LinearLayout(this)
+        profRow.orientation = LinearLayout.HORIZONTAL
+        val swBtn = button("🔀 ${activeProfile.name} ($pCount)", false) { switchProfileDialog() }
+        val addPrBtn = button("+ Новый", true) { createProfileFromPresetDialog() }
+        profRow.addView(swBtn, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val addLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        addLp.leftMargin = dp(8)
+        profRow.addView(addPrBtn, addLp)
+        cConn.addView(profRow, LinearLayout.LayoutParams(MATCH, WRAP))
 
-        small("Быстрые шаблоны (подставить адрес и протокол)")
+        fieldLabel(cConn, "Быстрые шаблоны (подставить адрес и протокол)", topDp = 12)
         val presetRow = LinearLayout(this)
         presetRow.orientation = LinearLayout.HORIZONTAL
         for (pr in Store.PRESETS) {
-            val c = label(pr.name, 13f, Pal.text, false)
-            c.setPadding(dp(12), dp(8), dp(12), dp(8))
-            c.background = rounded(Pal.field, dp(14).toFloat())
+            val c = label(pr.name, 12.5f, Pal.text, false)
+            c.setPadding(dp(11), dp(7), dp(11), dp(7))
+            c.background = withRipple(roundedStroke(Pal.bg, Pal.border, dp(1), dp(14).toFloat()))
+            Anim.bindPress(c, scaleDown = 0.94f)
             c.setOnClickListener { applyPreset(pr) }
             val lp = LinearLayout.LayoutParams(WRAP, WRAP)
-            lp.rightMargin = dp(8)
+            lp.rightMargin = dp(7)
             presetRow.addView(c, lp)
         }
         val presetScroll = HorizontalScrollView(this)
         presetScroll.isHorizontalScrollBarEnabled = false
         presetScroll.addView(presetRow)
-        add(presetScroll, 6)
+        add(cConn, presetScroll, 6)
 
-        small("Название профиля")
+        fieldLabel(cConn, "Название профиля")
         eName = field("Например: OpenRouter / Anthropic / Termux", activeProfile.name)
-        add(eName, 4)
+        add(cConn, eName, 4)
 
-        small("Протокол API")
+        fieldLabel(cConn, "Протокол API")
         val rgProto = RadioGroup(this)
-        rbAnthropic = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = ApiProto.ANTHROPIC.title
-            setTextColor(Pal.text)
-        }
-        rbOpenAi = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = ApiProto.OPENAI.title
-            setTextColor(Pal.text)
-        }
+        rbAnthropic = styledRadio(ApiProto.ANTHROPIC.title)
+        rbOpenAi = styledRadio(ApiProto.OPENAI.title)
         rgProto.addView(rbAnthropic)
         rgProto.addView(rbOpenAi)
         if (activeProfile.proto == ApiProto.OPENAI) rbOpenAi.isChecked = true else rbAnthropic.isChecked = true
-        add(rgProto, 4)
+        add(cConn, rgProto, 2)
 
-        small("Адрес API (для Termux разрешён http://127.0.0.1:8080/v1)")
+        fieldLabel(cConn, "Адрес API (для Termux разрешён http://127.0.0.1:8080/v1)")
         eUrl = field(Store.DEFAULT_URL, activeProfile.url)
-        eUrl.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        add(eUrl, 4)
+        eUrl.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        add(cConn, eUrl, 4)
 
-        small("API-ключ (хранится в зашифрованном Android Keystore)")
+        fieldLabel(cConn, "API-ключ (шифруется в Android Keystore)")
         eKey = field("sk-... (пусто для локального сервера)", activeProfile.key)
-        eKey.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        add(eKey, 4)
-        val show = check("Показать ключ", false)
-        show.setOnCheckedChangeListener { _, on ->
+        eKey.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        add(cConn, eKey, 4)
+        addSwitchRow(cConn, "Показать ключ", checked = false, topDp = 4) { on ->
             val vis = if (on) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD else InputType.TYPE_TEXT_VARIATION_PASSWORD
             eKey.inputType = InputType.TYPE_CLASS_TEXT or vis or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             eKey.setSelection(eKey.text.length)
         }
-        add(show, 0)
 
-        small("Способ авторизации")
+        fieldLabel(cConn, "Способ авторизации", topDp = 6)
         val rgAuth = RadioGroup(this)
-        rbAuthX = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = AuthMode.X_API_KEY.title
-            setTextColor(Pal.text)
-        }
-        rbAuthB = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = AuthMode.BEARER.title
-            setTextColor(Pal.text)
-        }
-        rbAuthNone = RadioButton(this).apply {
-            id = View.generateViewId()
-            text = AuthMode.NONE.title
-            setTextColor(Pal.text)
-        }
+        rbAuthX = styledRadio(AuthMode.X_API_KEY.title)
+        rbAuthB = styledRadio(AuthMode.BEARER.title)
+        rbAuthNone = styledRadio(AuthMode.NONE.title)
         rgAuth.addView(rbAuthX)
         rgAuth.addView(rbAuthB)
         rgAuth.addView(rbAuthNone)
@@ -263,154 +536,297 @@ class SettingsActivity : Activity() {
             AuthMode.BEARER -> rbAuthB.isChecked = true
             AuthMode.NONE -> rbAuthNone.isChecked = true
         }
-        add(rgAuth, 4)
+        add(cConn, rgAuth, 2)
 
-        small("Доп. заголовки (необязательно, по одному на строку: Header: Value)")
+        fieldLabel(cConn, "Доп. заголовки (Header: Value, по одному на строку)")
         eHeaders = field("Например: X-Title: ClaudeChat", activeProfile.extraHeaders)
         eHeaders.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         eHeaders.minLines = 1
-        add(eHeaders, 4)
+        add(cConn, eHeaders, 4)
 
-        // --- Модель ---
-        head("Модель и генерация")
-        small("Основная модель")
+        add(cConn, button("Проверить подключение", false) { test() }, 12)
+        result = label("", 13f, Pal.sub, false)
+        result.setTextIsSelectable(true)
+        result.visibility = View.GONE
+        add(cConn, result, 8)
+
+        // ==================== 2. МОДЕЛЬ И ГЕНЕРАЦИЯ ====================
+        val cModel = sectionCard("Модель и генерация", IconId.SPARK)
+        fieldLabel(cModel, "Основная модель", topDp = 0)
         eModel = field(Store.DEFAULT_MODEL, activeProfile.model)
-        add(eModel, 4)
-        val chips = LinearLayout(this)
-        chips.orientation = LinearLayout.HORIZONTAL
-        for ((name, id) in Store.DEFAULT_MODELS) {
-            val c = label(name, 13f, Pal.text, false)
-            c.setPadding(dp(12), dp(8), dp(12), dp(8))
-            c.background = rounded(Pal.field, dp(14).toFloat())
-            c.setOnClickListener { eModel.setText(id) }
-            val lp = LinearLayout.LayoutParams(WRAP, WRAP)
-            lp.rightMargin = dp(8)
-            chips.addView(c, lp)
+        add(cModel, eModel, 4)
+
+        val modelBtns = LinearLayout(this)
+        modelBtns.orientation = LinearLayout.HORIZONTAL
+        modelBtns.addView(miniBtn("🔍 Выбрать (${Store.modelIds(this, activeProfile).size})") {
+            pickModelForField(eModel, "Основная модель")
+        })
+        val fLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        fLp.leftMargin = dp(8)
+        modelBtns.addView(miniBtn("🔄 Загрузить с сервера") { loadModels(eModel) }, fLp)
+        add(cModel, modelBtns, 8)
+
+        if (activeProfile.proto == ApiProto.ANTHROPIC) {
+            val chips = LinearLayout(this)
+            chips.orientation = LinearLayout.HORIZONTAL
+            for ((name, id) in Store.DEFAULT_MODELS) {
+                val c = label(name, 12.5f, Pal.text, false)
+                c.setPadding(dp(11), dp(6), dp(11), dp(6))
+                c.background = withRipple(roundedStroke(Pal.bg, Pal.border, dp(1), dp(13).toFloat()))
+                Anim.bindPress(c)
+                c.setOnClickListener { eModel.setText(id) }
+                val lp = LinearLayout.LayoutParams(WRAP, WRAP)
+                lp.rightMargin = dp(7)
+                chips.addView(c, lp)
+            }
+            val hs = HorizontalScrollView(this)
+            hs.isHorizontalScrollBarEnabled = false
+            hs.addView(chips)
+            add(cModel, hs, 8)
         }
-        val hs = HorizontalScrollView(this)
-        hs.isHorizontalScrollBarEnabled = false
-        hs.addView(chips)
-        add(hs, 6)
 
-        small("Вспомогательная модель для автоназваний, памяти и сжатия (пусто — как основная)")
-        eAuxModel = field("Например: claude-haiku-5-5 или дешёвая модель", activeProfile.auxModel)
-        add(eAuxModel, 4)
+        fieldLabel(cModel, "Вспомогательная модель (автоназвания, память, сжатие)")
+        eAuxModel = field("Пусто — использовать основную", activeProfile.auxModel)
+        add(cModel, eAuxModel, 4)
+        val auxBtns = LinearLayout(this)
+        auxBtns.orientation = LinearLayout.HORIZONTAL
+        auxBtns.addView(miniBtn("🔍 Выбрать") { pickModelForField(eAuxModel, "Вспомогательная модель") })
+        val clearAuxLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        clearAuxLp.leftMargin = dp(8)
+        auxBtns.addView(miniBtn("Как основная") { eAuxModel.setText("") }, clearAuxLp)
+        add(cModel, auxBtns, 8)
 
-        small("Максимум токенов в ответе")
+        addDivider(cModel, 10)
+
+        // Лимит токенов, температура и Top-P компактно
+        fieldLabel(cModel, "Максимум токенов в ответе", topDp = 10)
         eMax = field("16384", Store.maxTokens(this).toString())
         eMax.inputType = InputType.TYPE_CLASS_NUMBER
-        add(eMax, 4)
+        add(cModel, eMax, 4)
 
-        small("Температура 0–2 (пусто — по умолчанию модели)")
-        eTemp = field("не задана", Store.temp(this))
+        val numRow = LinearLayout(this)
+        numRow.orientation = LinearLayout.HORIZONTAL
+
+        val colTemp = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        colTemp.addView(label("Температура (0–2)", 12.5f, Pal.sub, false))
+        eTemp = field("авто", Store.temp(this))
         eTemp.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        add(eTemp, 4)
+        add(colTemp, eTemp, 4)
 
-        small("Top-P 0–1 (пусто — по умолчанию модели)")
-        eTopP = field("не задан", Store.topP(this))
+        val colTopP = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        colTopP.addView(label("Top-P (0–1)", 12.5f, Pal.sub, false))
+        eTopP = field("авто", Store.topP(this))
         eTopP.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        add(eTopP, 4)
+        add(colTopP, eTopP, 4)
 
-        cbStream = check("Потоковый вывод ответа (SSE)", Store.stream(this))
-        add(cbStream, 8)
-        cbCache = check("Кэширование промпта и истории (Anthropic: -75..90% цены)", activeProfile.supportsCache)
-        add(cbCache, 4)
-        cbWeb = check("Веб-поиск Claude (только официальный Anthropic API)", activeProfile.supportsWeb)
-        add(cbWeb, 4)
-        cbThink = check("Расширенное размышление (Anthropic thinking)", Store.think(this))
-        add(cbThink, 4)
+        val lpHalf1 = LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) }
+        numRow.addView(colTemp, lpHalf1)
+        numRow.addView(colTopP, LinearLayout.LayoutParams(0, WRAP, 1f))
+        add(cModel, numRow, 10)
 
-        small("Бюджет токенов размышления (при включённом thinking)")
+        addDivider(cModel, 10)
+
+        swStream = addSwitchRow(cModel, "Потоковый вывод (SSE)", "Текст появляется по мере генерации", Store.stream(this), topDp = 6)
+        swCache = addSwitchRow(cModel, "Кэширование промпта", "Anthropic: экономит 75–90% входных токенов", activeProfile.supportsCache, topDp = 2)
+        swWeb = addSwitchRow(cModel, "Веб-поиск Claude", "Только официальный API Anthropic", activeProfile.supportsWeb, topDp = 2)
+        swThink = addSwitchRow(cModel, "Расширенное размышление", "Включает thinking-блок Anthropic", Store.think(this), topDp = 2)
+
+        fieldLabel(cModel, "Бюджет токенов размышления", topDp = 6)
         eThinkBudget = field("8192", Store.thinkBudget(this).toString())
         eThinkBudget.inputType = InputType.TYPE_CLASS_NUMBER
-        add(eThinkBudget, 4)
+        add(cModel, eThinkBudget, 4)
 
-        // --- Инструкция и память ---
-        head("Инструкция и память")
-        small("Системная инструкция (можно оставить пустой для моделей без цензуры)")
+        // ==================== 3. ИНСТРУКЦИЯ И ПАМЯТЬ ====================
+        val cMem = sectionCard("Инструкция и память", IconId.EDIT)
+        fieldLabel(cMem, "Системная инструкция (можно очистить для моделей без цензуры)", topDp = 0)
         eSys = field("Пусто — без системной инструкции", Store.system(this))
         eSys.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         eSys.minLines = 3
         eSys.gravity = Gravity.TOP
-        add(eSys, 4)
+        add(cMem, eSys, 4)
 
-        small("О себе (отправляется с каждым запросом)")
-        eProfile = field("Имя, задачи, предпочтения", Store.profile(this))
+        val sysBtns = LinearLayout(this)
+        sysBtns.orientation = LinearLayout.HORIZONTAL
+        sysBtns.addView(miniBtn("По умолчанию") { eSys.setText(Store.DEFAULT_SYSTEM) })
+        val clSysLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        clSysLp.leftMargin = dp(8)
+        sysBtns.addView(miniBtn("Очистить") { eSys.setText("") }, clSysLp)
+        add(cMem, sysBtns, 8)
+
+        fieldLabel(cMem, "О себе (отправляется с каждым запросом)")
+        eProfile = field("Имя, проекты, стиль ответов", Store.profile(this))
         eProfile.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         eProfile.minLines = 2
         eProfile.gravity = Gravity.TOP
-        add(eProfile, 4)
+        add(cMem, eProfile, 4)
 
-        cbAutoTitle = check("Автоназвание чата после первого ответа", Store.autoTitle(this))
-        add(cbAutoTitle, 6)
-        cbAutoCompress = check("Автосжатие длинного разговора (экономит контекст)", Store.autoCompress(this))
-        add(cbAutoCompress, 4)
-        cbAutoMem = check("Автопамять: обновлять заметки о вас после ответов", Store.autoMem(this))
-        add(cbAutoMem, 4)
+        addDivider(cMem, 10)
 
-        small("Заметки автопамяти (можно править и очищать)")
+        swAutoTitle = addSwitchRow(cMem, "Автоназвание чата", "Придумывает короткий заголовок после 1-го ответа", Store.autoTitle(this), topDp = 6)
+        swAutoCompress = addSwitchRow(cMem, "Автосжатие контекста", "Сворачивает длинную историю для экономии токенов", Store.autoCompress(this), topDp = 2)
+        swAutoMem = addSwitchRow(cMem, "Автопамять", "Обновляет заметки о вас после ответов", Store.autoMem(this), topDp = 2)
+
+        fieldLabel(cMem, "Заметки автопамяти (можно править и стирать)", topDp = 6)
         eMem = field("Пока ничего не запомнено", Store.mem(this))
         eMem.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         eMem.minLines = 3
         eMem.gravity = Gravity.TOP
-        add(eMem, 4)
+        add(cMem, eMem, 4)
 
-        // --- Вид ---
-        head("Вид")
-        lblSize = label("Размер текста: ${Store.textSize(this)}", 14f, Pal.sub, false)
-        add(lblSize, 8)
+        // ==================== 4. ВНЕШНИЙ ВИД И ПОВЕДЕНИЕ ====================
+        val cLook = sectionCard("Внешний вид и поведение", IconId.SPARK)
+        fieldLabel(cLook, "Тема оформления (нажмите для мгновенного переключения)", topDp = 0)
+
+        val curTheme = Store.themeId(this)
+        val themeGrid = LinearLayout(this)
+        themeGrid.orientation = LinearLayout.VERTICAL
+        val themes = AppTheme.values()
+        for (rowIdx in 0..1) {
+            val tr = LinearLayout(this)
+            tr.orientation = LinearLayout.HORIZONTAL
+            for (colIdx in 0..1) {
+                val th = themes[rowIdx * 2 + colIdx]
+                val card = buildThemePreviewCard(th, th.id == curTheme)
+                val clp = LinearLayout.LayoutParams(0, WRAP, 1f)
+                if (colIdx == 0) clp.rightMargin = dp(8)
+                tr.addView(card, clp)
+            }
+            val rlp = LinearLayout.LayoutParams(MATCH, WRAP)
+            if (rowIdx > 0) rlp.topMargin = dp(8)
+            themeGrid.addView(tr, rlp)
+        }
+        add(cLook, themeGrid, 8)
+
+        addDivider(cLook, 12)
+
+        // Живое превью размера текста на мини-диалоге
+        val initSize = Store.textSize(this)
+        lblSize = label("Размер текста: $initSize sp", 13.5f, Pal.text, true)
+        add(cLook, lblSize, 10)
+
+        val previewBox = LinearLayout(this)
+        previewBox.orientation = LinearLayout.VERTICAL
+        previewBox.setPadding(dp(12), dp(10), dp(12), dp(10))
+        previewBox.background = roundedStroke(Pal.bg, Pal.border, dp(1), dp(12).toFloat())
+
+        val prevUser = label("Привет! Как будет выглядеть текст?", initSize.toFloat(), Pal.userText, false)
+        prevUser.setPadding(dp(11), dp(6), dp(11), dp(6))
+        prevUser.background = roundedAsym(Pal.userBubble, Pal.border, dp(1), dp(14).toFloat(), dp(14).toFloat(), dp(4).toFloat(), dp(14).toFloat())
+        val puLp = LinearLayout.LayoutParams(WRAP, WRAP)
+        puLp.gravity = Gravity.END
+        puLp.bottomMargin = dp(7)
+        previewBox.addView(prevUser, puLp)
+
+        val prevBot = label("Чётко, легко читается и без лишней нагрузки на глаза.", initSize.toFloat(), Pal.text, false)
+        prevBot.typeface = Typeface.SERIF
+        prevBot.setLineSpacing(0f, 1.18f)
+        previewBox.addView(prevBot)
+        add(cLook, previewBox, 8)
+
         seek = SeekBar(this)
         seek.max = 22
-        seek.progress = Store.textSize(this) - 10
+        seek.progress = initSize - 10
+        styleSeekBar(seek)
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                lblSize.text = "Размер текста: ${p + 10}"
+                val sz = p + 10
+                lblSize.text = "Размер текста: $sz sp"
+                prevUser.textSize = sz.toFloat()
+                prevBot.textSize = sz.toFloat()
             }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
-        add(seek, 4)
+        add(cLook, seek, 6)
 
-        cbDark = check("Тёмная тема", Store.dark(this))
-        add(cbDark, 8)
+        addDivider(cLook, 8)
 
-        val lblPad = label("Отступ сверху (если не работает верх экрана): ${Store.topPad(this)} dp", 14f, Pal.sub, false)
-        add(lblPad, 8)
+        val lblPad = label("Отступ сверху: ${Store.topPad(this)} dp", 13.5f, Pal.text, true)
+        add(cLook, lblPad, 10)
+        add(cLook, label("Сдвигает верхнюю панель вниз, если верхний край экрана не реагирует на касания", 12f, Pal.sub, false), 2)
         val padSeek = SeekBar(this)
         padSeek.max = 240
         padSeek.progress = Store.topPad(this)
+        styleSeekBar(padSeek)
         padSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                lblPad.text = "Отступ сверху (если не работает верх экрана): $p dp"
+                lblPad.text = "Отступ сверху: $p dp"
+                topHeader.setPadding(dp(6), dp(4) + dp(p), dp(6), dp(4))
             }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {
                 Store.setTopPad(this@SettingsActivity, s?.progress ?: 0)
             }
         })
-        add(padSeek, 4)
+        add(cLook, padSeek, 6)
 
-        // --- Действия ---
-        add(button("Загрузить список моделей с сервера", false) { loadModels() }, 24)
-        add(button("Проверить подключение", false) { test() }, 10)
-        result = label("", 14f, Pal.sub, false)
-        result.setTextIsSelectable(true)
-        add(result, 8)
-        add(button("Сохранить", true) { save() }, 14)
-        add(button("🐞 Диагностика (скопировать для ИИ)", false) {
-            val report = Diag.buildReport(this, null)
-            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("ClaudeDiag", report))
-            result.setTextColor(Pal.text)
-            result.text = "Отчёт диагностики скопирован в буфер обмена!\n\n" + report.take(600) + "…"
-            Toast.makeText(this, "Отчёт диагностики скопирован", Toast.LENGTH_SHORT).show()
+        addDivider(cLook, 8)
+
+        swAnims = addSwitchRow(cLook, "Плавные анимации", "Переходы экранов, спойлеры и появление сообщений", Store.animations(this), topDp = 4)
+        swHaptics = addSwitchRow(cLook, "Тактильный отклик", "Лёгкая вибрация при нажатии кнопок", Store.haptics(this), topDp = 2)
+
+        // ==================== 5. ХРАНИЛИЩЕ И ДИАГНОСТИКА ====================
+        val cStat = sectionCard("Хранилище и диагностика", IconId.BUG)
+        tokStatsView = label("", 12.5f, Pal.sub, false)
+        tokStatsView.setLineSpacing(0f, 1.25f)
+        tokStatsView.setPadding(dp(12), dp(10), dp(12), dp(10))
+        tokStatsView.background = roundedStroke(Pal.bg, Pal.border, dp(1), dp(11).toFloat())
+        refreshTokenStats()
+        cStat.addView(tokStatsView, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        if (!Diag.isBatteryUnrestricted(this)) {
+            add(cStat, button("🔋 Отключить ограничения батареи (для фона)", false) {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Откройте Настройки → Приложения → Claude Chat → Батарея", Toast.LENGTH_LONG).show()
+                }
+            }, 10)
+        }
+
+        add(cStat, button("🧹 Очистить лишние файлы и кэш", false) {
+            val (cnt, freed) = Store.cleanOrphanAttachments(this)
+            ThumbCache.clear()
+            refreshTokenStats()
+            val msg = if (cnt > 0) {
+                "Удалено лишних файлов: $cnt (освобождено ${ExportHelper.formatBytes(freed)}), кэш очищен"
+            } else {
+                "Лишних файлов нет, кэш миниатюр очищен"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }, 10)
-        add(button("Сбросить счётчик токенов", false) {
+
+        val actRow = LinearLayout(this)
+        actRow.orientation = LinearLayout.HORIZONTAL
+        val diagBtn = button("🐞 Диагностика", false) {
+            ExportHelper.showDiagDialog(this, null, emptyList(), "")
+        }
+        val resetBtn = button("Сбросить токены", false) {
             Store.resetTokens(this)
+            refreshTokenStats()
             Toast.makeText(this, "Счётчик сброшен", Toast.LENGTH_SHORT).show()
-        }, 10)
+        }
+        actRow.addView(diagBtn, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = dp(8) })
+        actRow.addView(resetBtn, LinearLayout.LayoutParams(0, WRAP, 1f))
+        add(cStat, actRow, 10)
+
+        // ==================== ЗАКРЕПЛЁННАЯ НИЖНЯЯ ПАНЕЛЬ СОХРАНЕНИЯ ====================
+        val botSep = View(this)
+        botSep.setBackgroundColor(Pal.border)
+        botSep.alpha = 0.65f
+        root.addView(botSep, LinearLayout.LayoutParams(MATCH, dp(1)))
+
+        val footer = LinearLayout(this)
+        footer.orientation = LinearLayout.HORIZONTAL
+        footer.setBackgroundColor(Pal.bar)
+        footer.setPadding(dp(12), dp(8), dp(12), dp(10))
+        footer.addView(button("Сохранить изменения", true) { save() }, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(footer, LinearLayout.LayoutParams(MATCH, WRAP))
 
         setContentView(root)
+        if (restoreScrollY > 0) {
+            scrollView.post { scrollView.scrollTo(0, restoreScrollY) }
+        }
     }
 
     private fun selectedProto(): ApiProto =
@@ -420,6 +836,12 @@ class SettingsActivity : Activity() {
         rbAuthNone.isChecked -> AuthMode.NONE
         rbAuthB.isChecked -> AuthMode.BEARER
         else -> AuthMode.X_API_KEY
+    }
+
+    private fun showResult(text: String, color: Int) {
+        result.visibility = View.VISIBLE
+        result.setTextColor(color)
+        result.text = text
     }
 
     private fun readCfg(stream: Boolean, max: Int): Cfg {
@@ -438,15 +860,13 @@ class SettingsActivity : Activity() {
         )
     }
 
-    private fun loadModels() {
+    private fun loadModels(targetField: EditText = eModel) {
         val cfg = readCfg(false, 16)
         if (cfg.auth != AuthMode.NONE && cfg.key.isEmpty()) {
-            result.setTextColor(Pal.err)
-            result.text = "Сначала введите ключ (или выберите «Без ключа» для локального сервера)."
+            showResult("Сначала введите ключ (или выберите «Без ключа» для локального сервера).", Pal.err)
             return
         }
-        result.setTextColor(Pal.sub)
-        result.text = "Загружаю список моделей…"
+        showResult("Загружаю список моделей…", Pal.sub)
         Thread {
             var ids: List<String> = emptyList()
             var bad = ""
@@ -458,18 +878,20 @@ class SettingsActivity : Activity() {
                 bad = "Ошибка: " + e.message
             }
             handler.post {
+                if (isFinishing || isDestroyed) return@post
                 if (bad.isEmpty()) {
                     activeProfile.models = ids
                     Store.setModelIds(this, ids, activeProfile.id)
-                    result.setTextColor(Pal.text)
-                    result.text = "Моделей на сервере: ${ids.size}. Выберите нужную."
-                    AlertDialog.Builder(this)
-                        .setTitle("Модели (${ids.size})")
-                        .setItems(ids.toTypedArray()) { _, w -> eModel.setText(ids[w]) }
-                        .show()
+                    showResult("Загружено моделей: ${ids.size}.", Pal.ok)
+                    showSearchablePicker(
+                        title = "Модели (${ids.size})",
+                        items = ids,
+                        selected = targetField.text.toString().trim()
+                    ) { picked ->
+                        targetField.setText(picked)
+                    }
                 } else {
-                    result.setTextColor(Pal.err)
-                    result.text = bad
+                    showResult(bad, Pal.err)
                 }
             }
         }.start()
@@ -478,19 +900,17 @@ class SettingsActivity : Activity() {
     private fun test() {
         val cfg = readCfg(false, 32)
         if (cfg.auth != AuthMode.NONE && cfg.key.isEmpty()) {
-            result.setTextColor(Pal.err)
-            result.text = "Сначала введите ключ (или выберите «Без ключа»)."
+            showResult("Сначала введите ключ (или выберите «Без ключа»).", Pal.err)
             return
         }
-        result.setTextColor(Pal.sub)
-        result.text = "Проверяю (${cfg.proto.id})…"
+        showResult("Проверяю подключение (${cfg.proto.id})…", Pal.sub)
         Thread {
             var ok = ""
             var bad = ""
             try {
                 val acc = StringBuilder()
                 val r = Req(cfg).run(listOf(Msg("user", "Ответь одним словом: ок"))) { acc.append(it) }
-                ok = "Подключение работает! Ответ: ${acc.toString().trim().take(80)}" +
+                ok = "✅ Подключение работает! Ответ: ${acc.toString().trim().take(80)}" +
                     "\nТокены: ${r.inTok} вх / ${r.outTok} исх"
             } catch (e: ApiError) {
                 bad = e.message ?: "Неизвестная ошибка"
@@ -498,12 +918,11 @@ class SettingsActivity : Activity() {
                 bad = "Ошибка: " + e.message
             }
             handler.post {
+                if (isFinishing || isDestroyed) return@post
                 if (bad.isEmpty()) {
-                    result.setTextColor(Pal.text)
-                    result.text = ok
+                    showResult(ok, Pal.ok)
                 } else {
-                    result.setTextColor(Pal.err)
-                    result.text = bad
+                    showResult(bad, Pal.err)
                 }
             }
         }.start()
@@ -522,8 +941,8 @@ class SettingsActivity : Activity() {
             auth = auth,
             model = model,
             auxModel = eAuxModel.text.toString().trim(),
-            supportsCache = cbCache.isChecked,
-            supportsWeb = cbWeb.isChecked && proto == ApiProto.ANTHROPIC,
+            supportsCache = swCache.isChecked,
+            supportsWeb = swWeb.isChecked && proto == ApiProto.ANTHROPIC,
             extraHeaders = eHeaders.text.toString().trim()
         )
         Store.upsertProfile(this, updated, makeActive = true)
@@ -532,19 +951,21 @@ class SettingsActivity : Activity() {
         val budget = (eThinkBudget.text.toString().trim().toIntOrNull() ?: 8192).coerceIn(1024, 64000)
         Store.setMaxTokens(this, max)
         Store.setSystem(this, eSys.text.toString().trim())
-        Store.setStream(this, cbStream.isChecked)
+        Store.setStream(this, swStream.isChecked)
         Store.setTemp(this, eTemp.text.toString())
         Store.setTopP(this, eTopP.text.toString())
-        Store.setThink(this, cbThink.isChecked)
+        Store.setThink(this, swThink.isChecked)
         Store.setThinkBudget(this, budget)
         Store.setProfile(this, eProfile.text.toString().trim())
-        Store.setMem(this, eMem.text.toString().trim(), cbAutoMem.isChecked)
-        Store.setAutoTitle(this, cbAutoTitle.isChecked)
-        Store.setAutoCompress(this, cbAutoCompress.isChecked)
+        Store.setMem(this, eMem.text.toString().trim(), swAutoMem.isChecked)
+        Store.setAutoTitle(this, swAutoTitle.isChecked)
+        Store.setAutoCompress(this, swAutoCompress.isChecked)
         Store.setTextSize(this, seek.progress + 10)
-        Store.setDark(this, cbDark.isChecked)
+        Store.setAnimations(this, swAnims.isChecked)
+        Store.setHaptics(this, swHaptics.isChecked)
+        Anim.load(this)
 
         Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show()
-        finish()
+        finishSmooth()
     }
 }

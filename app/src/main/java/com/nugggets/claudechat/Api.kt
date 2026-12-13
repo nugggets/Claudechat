@@ -483,6 +483,8 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
         Diag.lastContentType = ""
         Diag.lastRespPreview = ""
         Diag.lastSseEventsCount = 0
+        Diag.lastCacheReadTok = 0
+        Diag.lastCacheWriteTok = 0
         Diag.log("POST $urlStr (${bytes.size} Б, proto=${cfg.proto.id}, stream=$streamOn)")
 
         val c = try {
@@ -527,7 +529,9 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
                 parseFull(full, res, onStatus, onThinking, onDelta)
             }
             Diag.lastDurationMs = System.currentTimeMillis() - t0
-            Diag.log("Завершено за ${Diag.lastDurationMs} мс (in=${res.inTok}, out=${res.outTok}, cacheRead=${res.cacheReadTok}, stop=${res.stop})")
+            Diag.lastCacheReadTok = res.cacheReadTok
+            Diag.lastCacheWriteTok = res.cacheWriteTok
+            Diag.log("Завершено за ${Diag.lastDurationMs} мс (in=${res.inTok}, out=${res.outTok}, cacheR=${res.cacheReadTok}, cacheW=${res.cacheWriteTok}, stop=${res.stop})")
         } catch (e: ApiError) {
             Diag.lastDurationMs = System.currentTimeMillis() - t0
             throw e
@@ -601,6 +605,17 @@ class Req(private val cfg: Cfg, private val attDir: File? = null) {
                 } catch (_: Exception) {
                     Diag.log("Не удалось разобрать JSON в SSE: ${data.take(150)}")
                     continue
+                }
+
+                // Перехват ошибок OpenAI/OpenRouter внутри SSE-события (без поля type="error")
+                if (o.has("error") && !o.isNull("error") && o.optString("type") != "content_block_delta") {
+                    val errObj = o.optJSONObject("error")
+                    val errMsg = errObj?.optString("message")?.ifBlank { null }
+                        ?: o.optString("error", data).take(300)
+                    val errCode = errObj?.optInt("code", 0) ?: 0
+                    Diag.lastError = "SSE error ($errCode): $errMsg"
+                    Diag.log("SSE ошибка ($errCode): $errMsg")
+                    throw ApiError(errMsg, errCode)
                 }
 
                 // ---- OpenAI-формат (choices[0].delta / usage) ----

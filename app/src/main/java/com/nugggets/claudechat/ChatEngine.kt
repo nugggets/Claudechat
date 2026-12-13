@@ -39,8 +39,24 @@ object ChatEngine {
         @Volatile var status: String = "Подготовка запроса…"
         @Volatile var uiPending: Boolean = false
         @Volatile var lastSaveMs: Long = startTimeMs
-        val accText = StringBuilder()
-        val accThink = StringBuilder()
+        private val accLock = Any()
+        private val accText = StringBuilder()
+        private val accThink = StringBuilder()
+
+        fun appendText(chunk: String) {
+            synchronized(accLock) { accText.append(chunk) }
+        }
+
+        fun appendThink(chunk: String) {
+            synchronized(accLock) { accThink.append(chunk) }
+        }
+
+        fun snapshot(): Pair<String, String> = synchronized(accLock) {
+            accText.toString() to accThink.toString()
+        }
+
+        fun textLength(): Int = synchronized(accLock) { accText.length }
+        fun thinkLength(): Int = synchronized(accLock) { accThink.length }
 
         fun elapsedSec(): Long = ((System.currentTimeMillis() - startTimeMs) / 1000L).coerceAtLeast(0L)
     }
@@ -49,8 +65,6 @@ object ChatEngine {
     private val tasks = ConcurrentHashMap<String, GenTask>()
     private val notes = ConcurrentHashMap<String, String>()
     private val listeners = CopyOnWriteArraySet<Listener>()
-
-    private val devRe = Regex("(?i)(zip|зип|архив|termux|термукс|git\\b|гит\\b|проект|сборк|собери|скрипт|репозитор|apk|gradle)")
 
     fun addListener(l: Listener) {
         listeners.add(l)
@@ -175,9 +189,7 @@ object ChatEngine {
         val memText = Store.mem(app).trim()
         val profBlock = (if (prof.isEmpty()) "" else "\n\nЧто нужно знать о собеседнике (учитывай это, не пересказывай без необходимости):\n" + prof) +
             (if (memText.isEmpty()) "" else "\n\nПамять о собеседнике (заметки из прошлых разговоров; используй к месту, не упоминай без необходимости):\n" + memText)
-        val lastUserText = full.lastOrNull { it.role == "user" }?.text ?: ""
-        val devMode = chat.devMode || Builder.findBaseZipFile(Store.attDir(app), chat) != null ||
-            devRe.containsMatchIn(lastUserText) || devRe.containsMatchIn(chat.title)
+        val devMode = chat.devMode || Builder.findBaseZipFile(Store.attDir(app), chat) != null
         val devBlock = if (devMode) "\n\n" + Builder.DEV_SYSTEM_ADDON.trim() else ""
         val fullSys = if (userSys.isBlank()) {
             (profBlock + sumBlock + devBlock).trim()
@@ -238,11 +250,10 @@ object ChatEngine {
         fun scheduleUi() {
             if (!task.uiPending) {
                 task.uiPending = true
-                val snapT = task.accText.toString()
-                val snapTh = task.accThink.toString()
                 mainHandler.postDelayed({
                     task.uiPending = false
                     if (tasks[task.chatId] === task) {
+                        val (snapT, snapTh) = task.snapshot()
                         task.msg.text = snapT
                         task.msg.thinking = snapTh
                         val tNow = System.currentTimeMillis()
@@ -252,7 +263,7 @@ object ChatEngine {
                         }
                         notifyChatUpdated(task.chatId, structural = false)
                     }
-                }, 60)
+                }, 80)
             }
             GenService.sync(app, force = false)
         }
@@ -266,11 +277,11 @@ object ChatEngine {
                     GenService.sync(app, force = false)
                 },
                 onThinking = { th ->
-                    task.accThink.append(th)
+                    task.appendThink(th)
                     scheduleUi()
                 },
                 onDelta = { d ->
-                    task.accText.append(d)
+                    task.appendText(d)
                     scheduleUi()
                 }
             )
@@ -280,8 +291,7 @@ object ChatEngine {
             err = "Ошибка: " + (e.message ?: e.javaClass.simpleName)
         }
 
-        val finalText = task.accText.toString()
-        val finalThink = task.accThink.toString()
+        val (finalText, finalThink) = task.snapshot()
         val e2 = err
         val r2 = res
         val stopped = task.req.cancelled

@@ -9,38 +9,43 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Автоматический сборщик проектов, ZIP-архивов, файлов и команд Termux из ответов ИИ.
- * Позволяет ИИ создавать и обновлять целые Android/Python/Web проекты прямо в чате.
+ * Активируется явно (переключатель «Режим проекта» в чате) или при наличии прикреплённого ZIP-архива.
  */
 object Builder {
 
     const val DEV_SYSTEM_ADDON = """
-[СИСТЕМНАЯ ВОЗМОЖНОСТЬ ПРИЛОЖЕНИЯ CLAUDE CHAT]:
-В клиентское приложение пользователя встроен автоматический генератор файлов и сборщик ZIP-архивов!
-НИКОГДА не говори, что ты «не можешь прикрепить файл» или «не можешь создать бинарник/ZIP».
-Ты МОЖЕШЬ отдавать готовые ZIP-архивы и файлы напрямую:
-1. Когда пользователь просит изменить проект, добавить функции или прислать обновлённый ZIP-архив, выводи каждый новый или изменённый файл в таком формате:
-===== app/src/main/java/.../File.kt =====
-```kotlin
-// полный код файла без сокращений
+[РЕЖИМ ПРОЕКТА CLAUDE CHAT]:
+В клиентское приложение встроен автоматический сборщик ZIP-архивов. Не говори, что не можешь отдать ZIP или файл.
+1. Каждый новый или изменённый файл выводи полностью (без сокращений) в формате:
+===== путь/к/файлу.ext =====
+```lang
+// полный код
 ```
-2. Приложение на телефоне пользователя автоматически перехватит все блоки `===== путь/к/файлу =====`, объединит их со всеми неизменёнными файлами и бинарниками (например `.jks`, иконками, gradle) из прикреплённого пользователем исходного ZIP-архива и покажет кнопку «📦 Скачать готовый ZIP» прямо под твоим сообщением!
-3. Если в проекте нужно обновить `versionName` и `versionCode` в `app/build.gradle.kts`, обязательно выведи обновлённый `app/build.gradle.kts`, чтобы новый архив собрался с новой версией.
-4. В конце ответа дай однострочную команду для Termux в блоке ```bash ... ``` (например: `cd ~/Project && git rm -rqf . && unzip -qo ~/storage/downloads/Project-v1_1.zip && git add -A && git commit -qm "1.1" && git push origin HEAD`).
+2. Приложение само соберёт ZIP, объединив эти файлы со всеми неизменёнными файлами и бинарниками (.jks, ресурсами) из прикреплённого архива, и покажет кнопку «📦 Скачать ZIP».
+3. Если меняется версия Android-проекта, обнови versionName и versionCode в app/build.gradle.kts.
+4. В конце дай понятную однострочную команду для Termux в блоке ```bash ... ```.
 """
 
-    private val markerHeaderRe = Regex("(?m)^={3,}\\s*([a-zA-Z0-9_./-]+\\.[a-zA-Z0-9_.-]+)\\s*={3,}\\s*$")
-    private val fenceRe = Regex("```([^\n`]*)\n([\\s\\S]*?)```")
+    private val markerHeaderRe = Regex("(?m)^={3,}\\s*([a-zA-Z0-9_./\\\\-]+\\.[a-zA-Z0-9_.-]+)\\s*={3,}\\s*$")
+    private val fenceRe = Regex("```([^\\n`]*)\\n([\\s\\S]*?)```")
     private val pathLikeRe = Regex("^([a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\\.[a-zA-Z0-9]{1,10}$")
     private val zipNameInTextRe = Regex("([a-zA-Z0-9_.-]+-v[0-9_.-]+\\.zip|[a-zA-Z0-9_.-]+\\.zip)")
 
     private fun cleanPath(raw: String): String {
-        var p = raw.trim().trim('`', '*', '"', '\'', ':', ' ', '=')
+        var p = raw.trim().replace('\\', '/').trim('`', '*', '"', '\'', ':', ' ', '=')
         while (p.startsWith("./") || p.startsWith("/")) p = p.substring(1)
+        while (p.contains("//")) p = p.replace("//", "/")
         return p
     }
 
+    private fun isSafeRelativePath(p: String): Boolean {
+        if (p.isEmpty() || p.length > 180 || p.contains(" ")) return false
+        if (p.startsWith("/") || p.contains(':')) return false
+        return p.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
+
     private fun isValidFilePath(p: String): Boolean {
-        if (p.isEmpty() || p.length > 180 || p.contains(" ") || p.contains("..")) return false
+        if (!isSafeRelativePath(p)) return false
         if (p.startsWith("http:") || p.startsWith("https:")) return false
         val ext = p.substringAfterLast('.', "").lowercase()
         val nonFiles = setOf("com", "ru", "org", "net", "io", "ai", "exe")
@@ -53,7 +58,7 @@ object Builder {
         val out = LinkedHashMap<String, String>()
         if (text.isEmpty()) return out
 
-        // 1. Поиск блоков с явным заголовком ===== path/to/file =====
+        // 1. Явные блоки ===== path/to/file =====
         val headers = markerHeaderRe.findAll(text).toList()
         for (i in headers.indices) {
             val h = headers[i]
@@ -70,13 +75,12 @@ object Builder {
             }
         }
 
-        // 2. Поиск всех ``` ... ``` блоков с указанием пути в заголовке или строке перед блоком
+        // 2. Блоки ``` с указанием пути в заголовке, первой строке комментария или строке перед блоком
         for (m in fenceRe.findAll(text)) {
             val info = m.groupValues[1].trim()
             val code = m.groupValues[2]
             var detectedPath = ""
 
-            // Проверяем info-строку: ```kotlin:app/src/Main.kt или ```app/src/Main.kt
             for (part in info.split(':', ' ', '\t')) {
                 val cand = cleanPath(part)
                 if (isValidFilePath(cand)) {
@@ -85,7 +89,6 @@ object Builder {
                 }
             }
 
-            // Проверяем первую строку внутри кода: // file: path/to/file.kt или # path/to/file.py
             if (detectedPath.isEmpty()) {
                 val firstLine = code.lineSequence().firstOrNull()?.trim() ?: ""
                 if (firstLine.startsWith("//") || firstLine.startsWith("#") || firstLine.startsWith("<!--")) {
@@ -98,11 +101,9 @@ object Builder {
                 }
             }
 
-            // Проверяем 1-2 непустые строки перед блоком ``` (например: ### `app/build.gradle.kts` или **MainActivity.kt**)
             if (detectedPath.isEmpty()) {
                 val before = text.substring(0, m.range.first).trimEnd()
                 val prevLine = before.substringAfterLast('\n', before).trim()
-                // Ищем в строке токен в обратных кавычках или жирном шрифте или просто путь
                 val backtick = Regex("`([^`]+)`").find(prevLine)
                 if (backtick != null && isValidFilePath(cleanPath(backtick.groupValues[1]))) {
                     detectedPath = cleanPath(backtick.groupValues[1])
@@ -139,31 +140,28 @@ object Builder {
             if (body.isEmpty()) continue
             val isShell = lang in setOf("bash", "sh", "shell", "zsh", "console", "termux") ||
                 (lang.isEmpty() && (body.contains("git push") || body.contains("unzip ") || body.contains("cd ~/") || body.contains("gradle ") || body.contains("pkg install")))
-            if (isShell) {
-                cmds.add(body)
-            }
+            if (isShell) cmds.add(body)
         }
         return cmds
     }
 
     /** Определяет рекомендуемое имя выходного ZIP-архива из текста ответа или истории чата. */
     fun suggestZipName(msgText: String, chat: Chat): String {
-        // Сначала ищем имя .zip в командах (например unzip -qo ~/storage/downloads/App-v1_2.zip)
         val m = zipNameInTextRe.findAll(msgText).lastOrNull()
         if (m != null) {
             return m.groupValues[1].substringAfterLast('/')
         }
-        // Иначе смотрим последний прикреплённый .zip в чате и увеличиваем версию
         for (msg in chat.msgs.asReversed()) {
             for (a in msg.atts) {
                 if (a.name.endsWith(".zip", true)) {
                     val base = a.name.removeSuffix(".zip").removeSuffix(".ZIP")
-                    val verMatch = Regex("^(.*-v)(\\d+)_(\\d+)$").matchEntire(base)
+                    val verMatch = Regex("^(.*-v)(\\d+)([_.])(\\d+)$").matchEntire(base)
                     if (verMatch != null) {
                         val prefix = verMatch.groupValues[1]
                         val maj = verMatch.groupValues[2]
-                        val min = (verMatch.groupValues[3].toIntOrNull() ?: 0) + 1
-                        return "${prefix}${maj}_${min}.zip"
+                        val sep = verMatch.groupValues[3]
+                        val min = (verMatch.groupValues[4].toIntOrNull() ?: 0) + 1
+                        return "${prefix}${maj}${sep}${min}.zip"
                     }
                     return "${base}-updated.zip"
                 }
@@ -172,7 +170,7 @@ object Builder {
         return Files.safeName(chat.title) + ".zip"
     }
 
-    /** Находит последний исходный .orig.zip файл в истории чата (если пользователь прикреплял архив). */
+    /** Находит последний исходный .orig.zip файл в истории чата. */
     fun findBaseZipFile(attDir: File, chat: Chat): File? {
         for (msg in chat.msgs.asReversed()) {
             for (a in msg.atts) {
@@ -186,15 +184,16 @@ object Builder {
     }
 
     /**
-     * Собирает полноценный ZIP-архив:
-     * 1) Если в чате есть базовый архив проекта (`baseZip`), копирует из него все файлы и бинарники (.jks и др.),
-     *    заменяя изменённые файлы из `overrides`.
-     * 2) Добавляет все новые файлы из `overrides`.
+     * Собирает полноценный ZIP-архив с защитой от Zip Slip:
+     * копирует неизменённые файлы и бинарники (.jks и др.) из baseZip и подменяет/добавляет overrides.
      */
     fun writeMergedZip(baseZip: File?, overrides: Map<String, String>, out: OutputStream): Int {
         val normalizedOverrides = LinkedHashMap<String, ByteArray>()
         for ((k, v) in overrides) {
-            normalizedOverrides[cleanPath(k)] = v.toByteArray(Charsets.UTF_8)
+            val clean = cleanPath(k)
+            if (isSafeRelativePath(clean)) {
+                normalizedOverrides[clean] = v.toByteArray(Charsets.UTF_8)
+            }
         }
         val written = HashSet<String>()
         ZipOutputStream(out).use { zos ->
@@ -204,10 +203,10 @@ object Builder {
                         val zis = ZipInputStream(fis)
                         val buf = ByteArray(16384)
                         while (true) {
-                            val entry = try { zis.nextEntry } catch (e: Exception) { break } ?: break
+                            val entry = try { zis.nextEntry } catch (_: Exception) { break } ?: break
                             if (entry.isDirectory) continue
                             val name = cleanPath(entry.name)
-                            if (name.isEmpty() || written.contains(name)) continue
+                            if (!isSafeRelativePath(name) || written.contains(name)) continue
                             val overrideBytes = normalizedOverrides[name]
                             zos.putNextEntry(ZipEntry(name))
                             if (overrideBytes != null) {

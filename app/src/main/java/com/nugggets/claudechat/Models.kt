@@ -83,12 +83,6 @@ class Msg(
 ) {
     fun isNotEmpty(): Boolean = text.isNotEmpty() || thinking.isNotEmpty() || atts.isNotEmpty()
 
-    /** Объединённый текст для отображения до нового рендера карточек (Этап 6). */
-    fun displayText(): String {
-        if (thinking.isEmpty()) return text
-        val th = "💭 *Размышления:*\n> " + thinking.replace("\n", "\n> ")
-        return if (text.isEmpty()) th else "$th\n\n---\n\n$text"
-    }
 }
 
 /** Чат со всеми сообщениями, сжатой историей и собственными настройками. */

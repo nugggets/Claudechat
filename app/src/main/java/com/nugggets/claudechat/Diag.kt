@@ -1,7 +1,10 @@
 package com.nugggets.claudechat
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -10,10 +13,11 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Сбор диагностики: кольцевой журнал событий, HTTP-запросов, SSE-потока, фоновых задач, вложений и ошибок.
+ * Сбор диагностики: кольцевой журнал событий, HTTP/SSE-метрики, кэш промптов,
+ * фоновые задачи, состояние памяти, хранилища и разрешений Android.
  */
 object Diag {
-    private const val MAX_EVENTS = 150
+    private const val MAX_EVENTS = 180
     private val events = ArrayList<String>()
 
     @Volatile var lastEndpoint = ""
@@ -25,6 +29,8 @@ object Diag {
     @Volatile var lastError = ""
     @Volatile var lastDurationMs = 0L
     @Volatile var lastSseEventsCount = 0
+    @Volatile var lastCacheReadTok = 0
+    @Volatile var lastCacheWriteTok = 0
 
     private fun ts(): String = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
 
@@ -56,6 +62,8 @@ object Diag {
         lastError = ""
         lastDurationMs = 0L
         lastSseEventsCount = 0
+        lastCacheReadTok = 0
+        lastCacheWriteTok = 0
         log("Журнал диагностики очищен")
     }
 
@@ -63,6 +71,15 @@ object Diag {
         if (k.isEmpty()) return "<ПУСТО>"
         if (k.length <= 10) return "*** (длина ${k.length})"
         return k.take(7) + "…" + k.takeLast(4) + " (длина ${k.length})"
+    }
+
+    fun isBatteryUnrestricted(c: Context): Boolean {
+        return try {
+            val pm = c.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(c.packageName)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @Synchronized
@@ -77,7 +94,26 @@ object Diag {
         sb.append("Устройство: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
             .append(" (Android ").append(Build.VERSION.RELEASE).append(", SDK ").append(Build.VERSION.SDK_INT).append(")\n\n")
 
-        sb.append("--- ФОНОВЫЙ ДВИЖОК (ChatEngine) ---\n")
+        sb.append("--- СИСТЕМА, ПАМЯТЬ И ХРАНИЛИЩЕ ---\n")
+        val rt = Runtime.getRuntime()
+        val usedMb = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024)
+        val maxMb = rt.maxMemory() / (1024 * 1024)
+        sb.append("JVM Heap: ").append(usedMb).append(" / ").append(maxMb).append(" МБ")
+            .append(" | ThumbCache: ").append(ThumbCache.stats()).append("\n")
+        val notifOk = if (Build.VERSION.SDK_INT >= 33) {
+            c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else true
+        val battOk = isBatteryUnrestricted(c)
+        sb.append("Уведомления: ").append(if (notifOk) "разрешены" else "запрещены")
+            .append(" | Батарея без ограничений: ").append(if (battOk) "да" else "нет (Android может усыпить фон)").append("\n")
+        val pendingFiles = pending.flatMap { listOf(it.file, it.file + ".orig.zip") }.toSet()
+        val st = Store.storageStats(c, pendingFiles)
+        sb.append("Чаты: ").append(st.chatCount).append(" (").append(ExportHelper.formatBytes(st.chatBytes)).append(")")
+            .append(" | Вложения: ").append(st.attCount).append(" (").append(ExportHelper.formatBytes(st.attBytes)).append(")")
+        if (st.orphanCount > 0) {
+            sb.append(" | Лишних: ").append(st.orphanCount).append(" (").append(ExportHelper.formatBytes(st.orphanBytes)).append(")")
+        }
+        sb.append("\n\n--- ФОНОВЫЙ ДВИЖОК (ChatEngine) ---\n")
         val activeTasks = ChatEngine.allTasks()
         sb.append("Активных генераций: ").append(activeTasks.size).append("\n")
         for (t in activeTasks) {
@@ -85,8 +121,9 @@ object Diag {
                 .append("»), model=").append(t.model)
                 .append(", elapsed=").append(t.elapsedSec()).append("с")
                 .append(", status=").append(t.status)
-                .append(", text=").append(t.accText.length).append(", think=").append(t.accThink.length).append("\n")
+                .append(", text=").append(t.textLength()).append(", think=").append(t.thinkLength()).append("\n")
         }
+
         sb.append("\n--- ПРОФИЛЬ И НАСТРОЙКИ API ---\n")
         sb.append("Активный профиль: ").append(pr.name).append(" (id=").append(pr.id).append(", всего профилей: ").append(Store.profiles(c).size).append(")\n")
         sb.append("Протокол: ").append(pr.proto.title).append(" | Авторизация: ").append(pr.auth.title).append("\n")
@@ -114,7 +151,7 @@ object Diag {
             sb.append("ID: ").append(chat.id).append(", название: «").append(chat.title).append("»\n")
             sb.append("Сообщений: ").append(chat.msgs.size)
                 .append(", summary=").append(chat.sumCount).append(" (").append(chat.summary.length).append(" симв.)")
-                .append(", devMode=").append(chat.devMode).append("\n")
+                .append(", devMode=").append(chat.devMode).append(", pinned=").append(chat.pinned).append("\n")
             val dir = Store.attDir(c)
             for ((idx, m) in chat.msgs.withIndex()) {
                 val attsDesc = if (m.atts.isEmpty()) "" else {
@@ -143,7 +180,11 @@ object Diag {
         sb.append("\n--- ПОСЛЕДНИЙ HTTP-ЗАПРОС ---\n")
         sb.append("Endpoint: ").append(lastEndpoint.ifEmpty { "<не выполнялся>" }).append("\n")
         sb.append("HTTP: ").append(lastHttpCode).append(" | Content-Type: ").append(lastContentType.ifEmpty { "<нет>" }).append("\n")
-        sb.append("Размер: ").append(lastReqBytes).append(" Б | Время: ").append(lastDurationMs).append(" мс | SSE: ").append(lastSseEventsCount).append("\n")
+        sb.append("Размер: ").append(lastReqBytes).append(" Б | Время: ").append(lastDurationMs).append(" мс | SSE: ").append(lastSseEventsCount)
+        if (lastCacheReadTok > 0 || lastCacheWriteTok > 0) {
+            sb.append(" | Cache R/W: ").append(lastCacheReadTok).append("/").append(lastCacheWriteTok)
+        }
+        sb.append("\n")
         if (lastError.isNotEmpty()) sb.append("Ошибка: ").append(lastError).append("\n")
         if (lastReqPreview.isNotEmpty()) sb.append("Запрос: ").append(lastReqPreview).append("\n")
         if (lastRespPreview.isNotEmpty()) sb.append("Ответ/ошибка:\n").append(lastRespPreview).append("\n")
